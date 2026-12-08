@@ -150,12 +150,8 @@ func decodeHandleOpsInput(input []byte) ([]operationCall, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse ops offset: %w", err)
 	}
-	if opsOffset > len(args)-32 {
-		return nil, fmt.Errorf("ops offset %d out of bounds", opsOffset)
-	}
 
-	arrayStart := opsOffset
-	arrayLenWord, err := wordAt(args, arrayStart)
+	arrayLenWord, err := wordAt(args, opsOffset)
 	if err != nil {
 		return nil, fmt.Errorf("read ops length: %w", err)
 	}
@@ -164,28 +160,23 @@ func decodeHandleOpsInput(input []byte) ([]operationCall, error) {
 		return nil, fmt.Errorf("parse ops length: %w", err)
 	}
 
-	offsetsBase := arrayStart + 32
-	maxOffsets := (len(args) - offsetsBase) / 32
-	if arrayLen > maxOffsets {
+	// Tuple offsets are relative to the first word after the array length.
+	ops := args[opsOffset+32:]
+	if arrayLen > len(ops)/32 {
 		return nil, fmt.Errorf("ops offsets exceed calldata length")
 	}
 
 	result := make([]operationCall, 0, arrayLen)
 	for i := 0; i < arrayLen; i++ {
-		offsetWord, err := wordAt(args, offsetsBase+i*32)
-		if err != nil {
-			return nil, fmt.Errorf("read op[%d] offset: %w", i, err)
-		}
-		relOffset, err := wordToOffset(offsetWord)
+		relOffset, err := wordToOffset(ops[i*32 : (i+1)*32])
 		if err != nil {
 			return nil, fmt.Errorf("parse op[%d] offset: %w", i, err)
 		}
-		if relOffset > len(args)-offsetsBase {
+		if relOffset > len(ops) {
 			return nil, fmt.Errorf("op[%d] tuple offset %d out of bounds", i, relOffset)
 		}
 
-		tupleStart := offsetsBase + relOffset
-		tuple, err := parsePackedUserOperation(args, tupleStart)
+		tuple, err := parsePackedUserOperation(ops[relOffset:])
 		if err != nil {
 			return nil, fmt.Errorf("decode op[%d]: %w", i, err)
 		}
@@ -212,37 +203,26 @@ type packedUserOperation struct {
 	Calldata []byte
 }
 
-func parsePackedUserOperation(args []byte, tupleStart int) (packedUserOperation, error) {
+// parsePackedUserOperation decodes the tuple whose encoding starts at
+// tuple[0]; its dynamic offsets are relative to that start.
+func parsePackedUserOperation(tuple []byte) (packedUserOperation, error) {
 	const tupleHeadSize = 9 * 32
-	if tupleStart < 0 || tupleStart+tupleHeadSize > len(args) {
+	if len(tuple) < tupleHeadSize {
 		return packedUserOperation{}, fmt.Errorf("tuple head out of bounds")
 	}
 
-	senderWord, err := wordAt(args, tupleStart)
-	if err != nil {
-		return packedUserOperation{}, err
-	}
-	nonceWord, err := wordAt(args, tupleStart+32)
-	if err != nil {
-		return packedUserOperation{}, err
-	}
-	callDataOffsetWord, err := wordAt(args, tupleStart+3*32)
-	if err != nil {
-		return packedUserOperation{}, err
-	}
-
-	callDataOffset, err := wordToOffset(callDataOffsetWord)
+	callDataOffset, err := wordToOffset(tuple[3*32 : 4*32])
 	if err != nil {
 		return packedUserOperation{}, fmt.Errorf("parse callData offset: %w", err)
 	}
-	callData, err := readDynamicBytes(args, tupleStart, callDataOffset)
+	callData, err := readDynamicBytes(tuple, callDataOffset)
 	if err != nil {
 		return packedUserOperation{}, fmt.Errorf("read callData: %w", err)
 	}
 
 	return packedUserOperation{
-		Sender:   append([]byte(nil), senderWord[12:32]...),
-		Nonce:    uint256ToDecimal(nonceWord),
+		Sender:   append([]byte(nil), tuple[12:32]...),
+		Nonce:    uint256ToDecimal(tuple[32:64]),
 		Calldata: callData,
 	}, nil
 }
@@ -260,37 +240,21 @@ func extractExecuteTargetAndCalldata(callData []byte) ([]byte, []byte, bool) {
 		return nil, nil, false
 	}
 
-	valueWord := callData[selectorSize+32 : selectorSize+64]
-	if !isZeroWord(valueWord) {
+	args := callData[selectorSize:]
+	if !isZeroWord(args[32:64]) {
 		return nil, nil, false
 	}
 
-	target := append([]byte(nil), callData[selectorSize+12:selectorSize+32]...)
-	offsetWord := callData[selectorSize+2*32 : selectorSize+3*32]
-	offset, err := wordToOffset(offsetWord)
+	offset, err := wordToOffset(args[64:96])
+	if err != nil {
+		return nil, nil, false
+	}
+	inner, err := readDynamicBytes(args, offset)
 	if err != nil {
 		return nil, nil, false
 	}
 
-	bytesHead := selectorSize + offset
-	if bytesHead+32 > len(callData) {
-		return nil, nil, false
-	}
-
-	lenWord := callData[bytesHead : bytesHead+32]
-	lenValue, err := wordToOffset(lenWord)
-	if err != nil {
-		return nil, nil, false
-	}
-
-	dataStart := bytesHead + 32
-	dataEnd := dataStart + lenValue
-	if dataEnd > len(callData) {
-		return nil, nil, false
-	}
-
-	inner := append([]byte(nil), callData[dataStart:dataEnd]...)
-	return target, inner, true
+	return append([]byte(nil), args[12:32]...), inner, true
 }
 
 func toOperationMetaQueue(calls []operationCall) map[string][]operationMeta {
@@ -314,38 +278,36 @@ func decodeIndexedAddress(topic string) ([]byte, error) {
 	return append([]byte(nil), decoded[12:32]...), nil
 }
 
-func readDynamicBytes(data []byte, base int, offset int) ([]byte, error) {
-	if offset < 0 {
-		return nil, fmt.Errorf("negative offset")
-	}
-	start := base + offset
-	if start+32 > len(data) {
-		return nil, fmt.Errorf("offset %d out of bounds", offset)
-	}
-
-	lenWord, err := wordAt(data, start)
+// readDynamicBytes reads the ABI bytes value whose length word sits at
+// offset in data.
+func readDynamicBytes(data []byte, offset int) ([]byte, error) {
+	lenWord, err := wordAt(data, offset)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read bytes length: %w", err)
 	}
-	lenValue, err := wordToOffset(lenWord)
+	length, err := wordToOffset(lenWord)
 	if err != nil {
 		return nil, fmt.Errorf("parse bytes length: %w", err)
 	}
-
-	bytesStart := start + 32
-	bytesEnd := bytesStart + lenValue
-	if bytesEnd > len(data) {
-		return nil, fmt.Errorf("bytes end %d out of bounds", bytesEnd)
+	value, err := span(data, offset+32, length)
+	if err != nil {
+		return nil, fmt.Errorf("read bytes: %w", err)
 	}
-
-	return append([]byte(nil), data[bytesStart:bytesEnd]...), nil
+	return append([]byte(nil), value...), nil
 }
 
 func wordAt(data []byte, offset int) ([]byte, error) {
-	if offset < 0 || offset+32 > len(data) {
-		return nil, fmt.Errorf("word offset %d out of bounds", offset)
+	return span(data, offset, 32)
+}
+
+// span returns data[start:start+n]. Offsets and lengths come from untrusted
+// words up to math.MaxInt, so the check subtracts instead of computing
+// start+n, which would wrap negative and pass.
+func span(data []byte, start, n int) ([]byte, error) {
+	if start < 0 || n < 0 || start > len(data) || n > len(data)-start {
+		return nil, fmt.Errorf("span of %d bytes at offset %d exceeds %d bytes", n, start, len(data))
 	}
-	return data[offset : offset+32], nil
+	return data[start : start+n], nil
 }
 
 func wordToOffset(word []byte) (int, error) {
@@ -527,7 +489,7 @@ func decodeUserOperationRevertReasonLog(log rpcLog) (decodedUserOperationRevertR
 		return decodedUserOperationRevertReasonEvent{}, fmt.Errorf("parse bytes offset: %w", err)
 	}
 
-	revertReason, err := readDynamicBytes(data, 0, offset)
+	revertReason, err := readDynamicBytes(data, offset)
 	if err != nil {
 		return decodedUserOperationRevertReasonEvent{}, fmt.Errorf("read revertReason bytes: %w", err)
 	}
