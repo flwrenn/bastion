@@ -4,6 +4,10 @@
        frontend-dev frontend-build frontend-lint \
        db-up db-down db-logs
 
+# Forge runs from contracts/, so it never sees the root .env on its own.
+-include .env
+export
+
 # ── Foundry ──────────────────────────────────────────────────
 forge-build:
 	cd contracts && forge build
