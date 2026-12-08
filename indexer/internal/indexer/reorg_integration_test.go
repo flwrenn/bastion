@@ -191,18 +191,18 @@ func (c stubChain) answer(method string, params []json.RawMessage) (any, error) 
 		}
 		return logs, nil
 
-	case "eth_getBlockByHash":
-		var hash string
-		if err := json.Unmarshal(params[0], &hash); err != nil {
-			return nil, fmt.Errorf("eth_getBlockByHash hash: %w", err)
+	case "eth_getBlockByNumber":
+		var number string
+		if err := json.Unmarshal(params[0], &number); err != nil {
+			return nil, fmt.Errorf("eth_getBlockByNumber number: %w", err)
 		}
-		block, err := parseHexUint64(strings.TrimPrefix(hashLabel(mustDecodeHex(hash)), "block-"))
+		block, err := parseHexUint64(number)
 		if err != nil {
-			return nil, fmt.Errorf("eth_getBlockByHash hash %s: %w", hash, err)
+			return nil, fmt.Errorf("eth_getBlockByNumber number: %w", err)
 		}
 		// Both chains serve the same block at a given height; reorged
 		// timestamps are covered by TestReorgStoresCanonicalBlockTimestampIntegration.
-		return rpcBlock{Number: fmt.Sprintf("0x%x", block), Timestamp: fmt.Sprintf("0x%x", 1_700_000_000+12*block)}, nil
+		return rpcBlock{Number: number, Hash: stubBlockHash(block), Timestamp: fmt.Sprintf("0x%x", 1_700_000_000+12*block)}, nil
 
 	default:
 		return nil, fmt.Errorf("stub node does not serve %s", method)
@@ -254,14 +254,6 @@ func revertReasonLog(op, tx string, block, logIndex uint64) rpcLog {
 
 func stubBlockHash(block uint64) string {
 	return labelHash(fmt.Sprintf("block-0x%x", block))
-}
-
-func mustDecodeHex(value string) []byte {
-	decoded, err := hex.DecodeString(strings.TrimPrefix(value, "0x"))
-	if err != nil {
-		panic(err)
-	}
-	return decoded
 }
 
 // labelHash encodes a fixture name as a 32-byte hash, so stored rows can be
