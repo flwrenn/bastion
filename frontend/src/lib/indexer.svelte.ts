@@ -116,12 +116,14 @@ class IndexerFeed {
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
-				let msg: Partial<UserOperation> & { type?: string };
+				let parsed: unknown;
 				try {
-					msg = JSON.parse(e.data as string);
+					parsed = JSON.parse(e.data as string);
 				} catch {
 					return; // Ignore malformed messages.
 				}
+				if (typeof parsed !== 'object' || parsed === null) return;
+				const msg = parsed as Partial<UserOperation> & { type?: string };
 				if (msg.type === 'resync') {
 					this.resync();
 				} else if (typeof msg.userOpHash === 'string') {
