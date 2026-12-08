@@ -371,3 +371,55 @@ func TestTrimBelowStartBlockRemovesOrphanedRowsIntegration(t *testing.T) {
 	}
 	assertMatchesChain(t, pool, chain, cfg.start)
 }
+
+// A reorg can land between eth_getLogs and the block fetch. Whether it
+// shortens the chain or replaces the block at the same height, the logs
+// already read belong to an orphan: the pass must commit and report nothing,
+// and a later pass must index the new chain.
+func TestReorgBetweenLogsAndBlockFetchCommitsNothingIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		branches [][]fakeTx
+	}{
+		{name: "shortened", branches: nil},
+		{name: "replaced", branches: [][]fakeTx{nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := reorgTestPool(t)
+			ctx := context.Background()
+			chain := newFakeChain(t)
+			chain.mineEmpty(99)
+
+			cfg := chainServiceConfig{start: 99, batch: 500, window: 3}
+			service := newChainService(t, chain.serve(), pool, cfg)
+			var broadcasts broadcastLog
+			service.OnOperationsIndexed = broadcasts.record
+			if err := service.indexOnce(ctx); err != nil {
+				t.Fatalf("first pass: %v", err)
+			}
+
+			chain.appendBlock([]fakeTx{{hash: "tx-orphan", ops: []fakeOp{{hash: "op-orphan", success: true}}}})
+			var once sync.Once
+			chain.mu.Lock()
+			chain.beforeGetBlock = func() { once.Do(func() { chain.reorg(99, tc.branches) }) }
+			chain.mu.Unlock()
+			_ = service.indexOnce(ctx)
+
+			if cursor, _ := readCursor(t, pool); cursor != 99 {
+				t.Errorf("cursor = %d after the reorg, want 99", cursor)
+			}
+			if got := storedChainEvents(t, pool)["user_operations"]; len(got) != 0 {
+				t.Errorf("stored orphan operations: %v", got)
+			}
+			if got := broadcasts.take(); len(got) != 0 {
+				t.Errorf("reported orphan operations: %v", got)
+			}
+
+			chain.mineEmpty(2)
+			if err := service.indexOnce(ctx); err != nil {
+				t.Fatalf("pass after the chain grew: %v", err)
+			}
+			assertMatchesChain(t, pool, chain, cfg.start)
+		})
+	}
+}
