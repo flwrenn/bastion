@@ -85,18 +85,16 @@ const upsertUserOperationRevertSQL = `
 		block_timestamp = EXCLUDED.block_timestamp
 `
 
-// ReplaceEventsAndSetCursor atomically reindexes the given block range across
-// the three event tables (user_operations, account_deployments,
-// user_operation_reverts) and advances the cursor. Existing rows in the range
-// are deleted before the new rows are inserted, which gives us reorg-safety
-// without requiring any per-table ordering or foreign keys.
-func ReplaceEventsAndSetCursor(
+// ReplaceEventsFromBlock makes the stored events at and above fromBlock equal
+// the given events and sets the cursor to toBlock, in one transaction. The
+// events must lie in [fromBlock, toBlock]; rows above toBlock are deleted, so
+// no row is ever left above the cursor.
+func ReplaceEventsFromBlock(
 	ctx context.Context,
 	pool *pgxpool.Pool,
 	stateKey string,
 	fromBlock uint64,
 	toBlock uint64,
-	cursor uint64,
 	operations []UserOperation,
 	deployments []AccountDeployment,
 	reverts []UserOperationRevert,
@@ -115,8 +113,7 @@ func ReplaceEventsAndSetCursor(
 	if err != nil {
 		return fmt.Errorf("convert from block: %w", err)
 	}
-	to, err := toInt64(toBlock)
-	if err != nil {
+	if _, err := toInt64(toBlock); err != nil {
 		return fmt.Errorf("convert to block: %w", err)
 	}
 
@@ -126,14 +123,12 @@ func ReplaceEventsAndSetCursor(
 	}
 	defer tx.Rollback(ctx)
 
-	// Delete existing rows in the range across all three tables.
 	for _, table := range []string{"user_operations", "account_deployments", "user_operation_reverts"} {
 		if _, err := tx.Exec(ctx,
-			fmt.Sprintf("DELETE FROM %s WHERE block_number BETWEEN $1 AND $2", table),
+			fmt.Sprintf("DELETE FROM %s WHERE block_number >= $1", table),
 			from,
-			to,
 		); err != nil {
-			return fmt.Errorf("delete %s in range [%d,%d]: %w", table, fromBlock, toBlock, err)
+			return fmt.Errorf("delete %s from block %d: %w", table, fromBlock, err)
 		}
 	}
 
@@ -227,7 +222,7 @@ func ReplaceEventsAndSetCursor(
 		}
 	}
 
-	if err := setStateTx(ctx, tx, stateKey, strconv.FormatUint(cursor, 10)); err != nil {
+	if err := setStateTx(ctx, tx, stateKey, strconv.FormatUint(toBlock, 10)); err != nil {
 		return err
 	}
 

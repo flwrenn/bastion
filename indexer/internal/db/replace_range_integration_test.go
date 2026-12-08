@@ -20,7 +20,7 @@ const (
 
 var eventTables = []string{"user_operations", "account_deployments", "user_operation_reverts"}
 
-func TestReplaceEventsAndSetCursorReplacesRangeIntegration(t *testing.T) {
+func TestReplaceEventsFromBlockReplacesEverythingFromBlockIntegration(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 
@@ -29,8 +29,8 @@ func TestReplaceEventsAndSetCursorReplacesRangeIntegration(t *testing.T) {
 	staleFailed := rangeOp("op-stale-failed", "tx-stale-failed", 102, 1)
 	above := rangeOp("op-above", "tx-above", 103, 0)
 
-	if err := ReplaceEventsAndSetCursor(
-		ctx, pool, rangeCursorKey, 99, 103, 103,
+	if err := ReplaceEventsFromBlock(
+		ctx, pool, rangeCursorKey, 99, 103,
 		[]UserOperation{below, stale, staleFailed, above},
 		[]AccountDeployment{rangeDeployment(below), rangeDeployment(stale), rangeDeployment(above)},
 		[]UserOperationRevert{rangeRevert(below), rangeRevert(staleFailed), rangeRevert(above)},
@@ -41,11 +41,9 @@ func TestReplaceEventsAndSetCursorReplacesRangeIntegration(t *testing.T) {
 	fresh := rangeOp("op-fresh", "tx-fresh", 101, 1)
 	freshFailed := rangeOp("op-fresh-failed", "tx-fresh-failed", 102, 1)
 
-	// A batched rescan replaces the rewind window one batch at a time, so a
-	// batch can move the cursor back to its own upper bound while later
-	// blocks still hold rows.
-	if err := ReplaceEventsAndSetCursor(
-		ctx, pool, rangeCursorKey, 100, 102, 102,
+	// Moving the cursor back to 102 must take the row at 103 with it.
+	if err := ReplaceEventsFromBlock(
+		ctx, pool, rangeCursorKey, 100, 102,
 		[]UserOperation{fresh, freshFailed},
 		[]AccountDeployment{rangeDeployment(fresh)},
 		[]UserOperationRevert{rangeRevert(freshFailed)},
@@ -58,17 +56,14 @@ func TestReplaceEventsAndSetCursorReplacesRangeIntegration(t *testing.T) {
 			"block=99 log=0 tx=tx-below op=op-below",
 			"block=101 log=1 tx=tx-fresh op=op-fresh",
 			"block=102 log=1 tx=tx-fresh-failed op=op-fresh-failed",
-			"block=103 log=0 tx=tx-above op=op-above",
 		},
 		"account_deployments": {
 			"block=99 log=1000 tx=tx-below op=op-below",
 			"block=101 log=1001 tx=tx-fresh op=op-fresh",
-			"block=103 log=1000 tx=tx-above op=op-above",
 		},
 		"user_operation_reverts": {
 			"block=99 log=2000 tx=tx-below op=op-below",
 			"block=102 log=2001 tx=tx-fresh-failed op=op-fresh-failed",
-			"block=103 log=2000 tx=tx-above op=op-above",
 		},
 	})
 	assertCursor(t, pool, 102)
@@ -77,13 +72,13 @@ func TestReplaceEventsAndSetCursorReplacesRangeIntegration(t *testing.T) {
 // A reorg usually re-includes the same UserOperation in a different
 // transaction. The stale deployment and revert rows share its user_op_hash, so
 // they have to be gone before the new ones can satisfy UNIQUE (user_op_hash).
-func TestReplaceEventsAndSetCursorReincludedOperationIntegration(t *testing.T) {
+func TestReplaceEventsFromBlockReincludedOperationIntegration(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 
 	original := rangeOp("op-reincluded", "tx-original", 100, 0)
-	if err := ReplaceEventsAndSetCursor(
-		ctx, pool, rangeCursorKey, 100, 101, 101,
+	if err := ReplaceEventsFromBlock(
+		ctx, pool, rangeCursorKey, 100, 101,
 		[]UserOperation{original},
 		[]AccountDeployment{rangeDeployment(original)},
 		[]UserOperationRevert{rangeRevert(original)},
@@ -92,8 +87,8 @@ func TestReplaceEventsAndSetCursorReincludedOperationIntegration(t *testing.T) {
 	}
 
 	reincluded := rangeOp("op-reincluded", "tx-reorged", 101, 3)
-	if err := ReplaceEventsAndSetCursor(
-		ctx, pool, rangeCursorKey, 100, 101, 101,
+	if err := ReplaceEventsFromBlock(
+		ctx, pool, rangeCursorKey, 100, 101,
 		[]UserOperation{reincluded},
 		[]AccountDeployment{rangeDeployment(reincluded)},
 		[]UserOperationRevert{rangeRevert(reincluded)},
@@ -109,15 +104,15 @@ func TestReplaceEventsAndSetCursorReincludedOperationIntegration(t *testing.T) {
 	assertCursor(t, pool, 101)
 }
 
-func TestReplaceEventsAndSetCursorRollsBackOnFailureIntegration(t *testing.T) {
+func TestReplaceEventsFromBlockRollsBackOnFailureIntegration(t *testing.T) {
 	for _, failingTable := range eventTables {
 		t.Run(failingTable, func(t *testing.T) {
 			pool := testPool(t)
 			ctx := context.Background()
 
 			seeded := rangeOp("op-seeded", "tx-seeded", 100, 0)
-			if err := ReplaceEventsAndSetCursor(
-				ctx, pool, rangeCursorKey, 100, 102, 102,
+			if err := ReplaceEventsFromBlock(
+				ctx, pool, rangeCursorKey, 100, 102,
 				[]UserOperation{seeded},
 				[]AccountDeployment{rangeDeployment(seeded)},
 				[]UserOperationRevert{rangeRevert(seeded)},
@@ -144,8 +139,8 @@ func TestReplaceEventsAndSetCursorRollsBackOnFailureIntegration(t *testing.T) {
 				reverts[1].UserOpHash = truncated
 			}
 
-			err := ReplaceEventsAndSetCursor(
-				ctx, pool, rangeCursorKey, 100, 104, 104,
+			err := ReplaceEventsFromBlock(
+				ctx, pool, rangeCursorKey, 100, 104,
 				operations, deployments, reverts,
 			)
 

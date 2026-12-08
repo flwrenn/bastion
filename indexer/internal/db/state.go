@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
@@ -57,54 +56,6 @@ func setStateTx(ctx context.Context, tx pgx.Tx, key, value string) error {
 	`, key, value)
 	if err != nil {
 		return fmt.Errorf("upsert state %q: %w", key, err)
-	}
-
-	return nil
-}
-
-// TrimEventsAboveBlockAndSetCursor deletes rows above the safe head across
-// all three event tables (user_operations, account_deployments,
-// user_operation_reverts) and resets the cursor to the safe head. Used when
-// the indexer detects its cursor has advanced past the safe head (rare,
-// happens after local RPC provider switches / state rewinds).
-func TrimEventsAboveBlockAndSetCursor(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	stateKey string,
-	safeHead uint64,
-) error {
-	if stateKey == "" {
-		return fmt.Errorf("state key is required")
-	}
-	if pool == nil {
-		return fmt.Errorf("pool is required")
-	}
-
-	if safeHead > math.MaxInt64 {
-		return fmt.Errorf("safe head %d overflows int64", safeHead)
-	}
-
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	for _, table := range []string{"user_operations", "account_deployments", "user_operation_reverts"} {
-		if _, err := tx.Exec(ctx,
-			fmt.Sprintf("DELETE FROM %s WHERE block_number > $1", table),
-			int64(safeHead),
-		); err != nil {
-			return fmt.Errorf("delete %s above safe head %d: %w", table, safeHead, err)
-		}
-	}
-
-	if err := setStateTx(ctx, tx, stateKey, strconv.FormatUint(safeHead, 10)); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
 	}
 
 	return nil
