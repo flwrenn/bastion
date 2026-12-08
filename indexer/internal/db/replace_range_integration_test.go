@@ -71,37 +71,46 @@ func TestReplaceEventsFromBlockReplacesEverythingFromBlockIntegration(t *testing
 
 // A reorg usually re-includes the same UserOperation in a different
 // transaction. The stale deployment and revert rows share its user_op_hash, so
-// they have to be gone before the new ones can satisfy UNIQUE (user_op_hash).
+// they have to be gone before the new ones can satisfy UNIQUE (user_op_hash),
+// even when the stale rows sit below fromBlock.
 func TestReplaceEventsFromBlockReincludedOperationIntegration(t *testing.T) {
-	pool := testPool(t)
-	ctx := context.Background()
+	for _, originalBlock := range []int64{100, 90} {
+		t.Run(fmt.Sprintf("original_block=%d", originalBlock), func(t *testing.T) {
+			pool := testPool(t)
+			ctx := context.Background()
 
-	original := rangeOp("op-reincluded", "tx-original", 100, 0)
-	if err := ReplaceEventsFromBlock(
-		ctx, pool, rangeCursorKey, 100, 101,
-		[]UserOperation{original},
-		[]AccountDeployment{rangeDeployment(original)},
-		[]UserOperationRevert{rangeRevert(original)},
-	); err != nil {
-		t.Fatalf("seed range: %v", err)
+			original := rangeOp("op-reincluded", "tx-original", originalBlock, 0)
+			other := rangeOp("op-other", "tx-other", 95, 0)
+			if err := ReplaceEventsFromBlock(
+				ctx, pool, rangeCursorKey, 90, 101,
+				[]UserOperation{original, other},
+				[]AccountDeployment{rangeDeployment(original)},
+				[]UserOperationRevert{rangeRevert(original)},
+			); err != nil {
+				t.Fatalf("seed range: %v", err)
+			}
+
+			reincluded := rangeOp("op-reincluded", "tx-reorged", 101, 3)
+			if err := ReplaceEventsFromBlock(
+				ctx, pool, rangeCursorKey, 100, 101,
+				[]UserOperation{reincluded},
+				[]AccountDeployment{rangeDeployment(reincluded)},
+				[]UserOperationRevert{rangeRevert(reincluded)},
+			); err != nil {
+				t.Fatalf("replace range: %v", err)
+			}
+
+			assertStoredEvents(t, pool, map[string][]string{
+				"user_operations": {
+					"block=95 log=0 tx=tx-other op=op-other",
+					"block=101 log=3 tx=tx-reorged op=op-reincluded",
+				},
+				"account_deployments":    {"block=101 log=1003 tx=tx-reorged op=op-reincluded"},
+				"user_operation_reverts": {"block=101 log=2003 tx=tx-reorged op=op-reincluded"},
+			})
+			assertCursor(t, pool, 101)
+		})
 	}
-
-	reincluded := rangeOp("op-reincluded", "tx-reorged", 101, 3)
-	if err := ReplaceEventsFromBlock(
-		ctx, pool, rangeCursorKey, 100, 101,
-		[]UserOperation{reincluded},
-		[]AccountDeployment{rangeDeployment(reincluded)},
-		[]UserOperationRevert{rangeRevert(reincluded)},
-	); err != nil {
-		t.Fatalf("replace range: %v", err)
-	}
-
-	assertStoredEvents(t, pool, map[string][]string{
-		"user_operations":        {"block=101 log=3 tx=tx-reorged op=op-reincluded"},
-		"account_deployments":    {"block=101 log=1003 tx=tx-reorged op=op-reincluded"},
-		"user_operation_reverts": {"block=101 log=2003 tx=tx-reorged op=op-reincluded"},
-	})
-	assertCursor(t, pool, 101)
 }
 
 func TestReplaceEventsFromBlockRollsBackOnFailureIntegration(t *testing.T) {

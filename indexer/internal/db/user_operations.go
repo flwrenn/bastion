@@ -89,6 +89,11 @@ const upsertUserOperationRevertSQL = `
 // the given events and sets the cursor to toBlock, in one transaction. The
 // events must lie in [fromBlock, toBlock]; rows above toBlock are deleted, so
 // no row is ever left above the cursor.
+//
+// EntryPoint consumes a nonce per UserOperation, so a user_op_hash is included
+// at most once on a canonical chain. An incoming event whose hash is already
+// stored below fromBlock therefore means a reorg deeper than the rescan moved
+// the operation, and every stored row of that operation is replaced.
 func ReplaceEventsFromBlock(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -117,6 +122,17 @@ func ReplaceEventsFromBlock(
 		return fmt.Errorf("convert to block: %w", err)
 	}
 
+	hashes := make([][]byte, 0, len(operations)+len(deployments)+len(reverts))
+	for i := range operations {
+		hashes = append(hashes, operations[i].UserOpHash)
+	}
+	for i := range deployments {
+		hashes = append(hashes, deployments[i].UserOpHash)
+	}
+	for i := range reverts {
+		hashes = append(hashes, reverts[i].UserOpHash)
+	}
+
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -125,8 +141,9 @@ func ReplaceEventsFromBlock(
 
 	for _, table := range []string{"user_operations", "account_deployments", "user_operation_reverts"} {
 		if _, err := tx.Exec(ctx,
-			fmt.Sprintf("DELETE FROM %s WHERE block_number >= $1", table),
+			fmt.Sprintf("DELETE FROM %s WHERE block_number >= $1 OR user_op_hash = ANY($2)", table),
 			from,
+			hashes,
 		); err != nil {
 			return fmt.Errorf("delete %s from block %d: %w", table, fromBlock, err)
 		}
