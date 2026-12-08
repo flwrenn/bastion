@@ -342,3 +342,31 @@ func TestEachInclusionReportedOnceIntegration(t *testing.T) {
 	}
 	assertMatchesChain(t, pool, chain, cfg.start)
 }
+
+// With trimming on, a chain that falls below INDEXER_START_BLOCK takes the
+// rows above it along. When the chain grows back with different blocks, the
+// rows must be the new chain's.
+func TestTrimBelowStartBlockRemovesOrphanedRowsIntegration(t *testing.T) {
+	pool := reorgTestPool(t)
+	ctx := context.Background()
+	chain := newFakeChain(t)
+	chain.mineEmpty(99)
+	chain.appendBlock([]fakeTx{{hash: "tx-old", ops: []fakeOp{{hash: "op-old", success: true}}}})
+
+	cfg := chainServiceConfig{start: 100, batch: 500, window: 3, trim: true}
+	service := newChainService(t, chain.serve(), pool, cfg)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+
+	chain.reorg(98, nil)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("pass with the safe head below the start block: %v", err)
+	}
+	chain.appendBlock(nil)
+	chain.appendBlock([]fakeTx{{hash: "tx-new", ops: []fakeOp{{hash: "op-new", success: true}}}})
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("pass after the chain grew back: %v", err)
+	}
+	assertMatchesChain(t, pool, chain, cfg.start)
+}
