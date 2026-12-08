@@ -73,9 +73,12 @@ class IndexerFeed {
 	private pollFailures = 0;
 	private statsFailures = 0;
 	private reconnectDelay = RECONNECT_DELAY;
-	/** Set by a resync message; cleared once a fresh REST page has been applied. */
-	private resyncPending = false;
-	/** Bumped by every REST page request so a superseded response is dropped. */
+	/**
+	 * Rows shown when the server first asked for a resync; null when no resync
+	 * is pending. Cleared once a fresh REST page has been applied.
+	 */
+	private resyncBaseline: Set<string> | null = null;
+	/** Bumped by every refresh and disconnect so a superseded page is dropped. */
 	private pageSeq = 0;
 
 	/** Open the WebSocket connection and load initial data from REST. */
@@ -94,6 +97,7 @@ class IndexerFeed {
 		this.stopReconnect();
 		this.stopPolling();
 		this.stopStatsRefresh();
+		this.pageSeq++;
 		this.abort?.abort();
 		this.abort = null;
 		if (this.ws) {
@@ -117,7 +121,7 @@ class IndexerFeed {
 				this.reconnectDelay = RECONNECT_DELAY;
 				this.stopPolling();
 				this.startStatsRefresh(); // Restart stats if stopped during outage.
-				if (this.resyncPending) this.refresh();
+				if (this.resyncBaseline !== null) this.refresh();
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
@@ -131,7 +135,7 @@ class IndexerFeed {
 				const msg = parsed as Partial<UserOperation> & { type?: string };
 				if (msg.type === 'resync') {
 					// The server dropped operations it could not deliver in time.
-					this.resyncPending = true;
+					this.resyncBaseline ??= new Set(this.operations.map((o) => o.userOpHash));
 					this.refresh();
 				} else if (typeof msg.userOpHash === 'string') {
 					this.addOperation(msg as UserOperation);
@@ -191,8 +195,7 @@ class IndexerFeed {
 
 	private async poll() {
 		const signal = this.abort?.signal;
-		const seq = ++this.pageSeq;
-		const shown = new Set(this.operations.map((o) => o.userOpHash));
+		const seq = this.pageSeq;
 		try {
 			const apiUrl = indexerUrl() + '/api/operations';
 			const res = await fetch(`${apiUrl}?limit=20`, { signal });
@@ -203,7 +206,7 @@ class IndexerFeed {
 			this.pollFailures = 0;
 			this.startStatsRefresh(); // REST is alive — restart stats if stopped.
 			const body: { data: UserOperation[] } = await res.json();
-			if (seq === this.pageSeq) this.applyLatest(body.data, shown);
+			if (seq === this.pageSeq) this.applyLatest(body.data);
 		} catch {
 			// Ignore AbortError from disconnect(); track real failures.
 			// Check the captured signal, not this.abort, to avoid races with
@@ -244,34 +247,34 @@ class IndexerFeed {
 	 */
 	private async refresh() {
 		const seq = ++this.pageSeq;
-		const shown = new Set(this.operations.map((o) => o.userOpHash));
 		const ws = this.ws;
 		const page = await this.fetchLatest();
 		if (seq !== this.pageSeq) return;
 		if (page === null) {
-			if (this.resyncPending && ws !== null && ws === this.ws) ws.close();
+			if (this.resyncBaseline !== null && ws !== null && ws === this.ws) ws.close();
 			return;
 		}
-		this.applyLatest(page, shown);
+		this.applyLatest(page);
 	}
 
 	/**
 	 * Merge a page of the newest operations. While a resync is pending, the
 	 * feed may hold rows from before a hole: if the page shares no row with
-	 * what was shown when it was requested, those rows are replaced, keeping
-	 * live rows that arrived meanwhile.
+	 * the resync baseline, those rows are replaced, keeping live rows that
+	 * arrived after the resync.
 	 */
-	private applyLatest(page: UserOperation[], shown: Set<string>) {
-		if (this.resyncPending && page.length > 0) {
-			if (!page.some((o) => shown.has(o.userOpHash))) {
-				const arrived = this.operations.filter((o) => !shown.has(o.userOpHash));
+	private applyLatest(page: UserOperation[]) {
+		const baseline = this.resyncBaseline;
+		if (baseline !== null) {
+			if (!page.some((o) => baseline.has(o.userOpHash))) {
+				const arrived = this.operations.filter((o) => !baseline.has(o.userOpHash));
 				this.operations = [];
 				this.seenHashes = new Set();
 				for (const op of arrived) {
 					this.addOperation(op);
 				}
 			}
-			this.resyncPending = false;
+			this.resyncBaseline = null;
 		}
 		for (const op of page) {
 			this.addOperation(op);
