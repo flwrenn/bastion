@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/flwrenn/bastion/indexer/internal/db"
 )
 
 // A UserOp's callData is opaque to the EntryPoint, so a sender can put any
@@ -152,4 +154,42 @@ func (n *enrichingStubNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"id":      1,
 		"result":  rpcTransaction{Hash: hash, Input: "0x" + hex.EncodeToString(input)},
 	})
+}
+
+// With enrichment on, an operation carries the target and calldata of its
+// execute() call from the handleOps transaction. A transaction that is not a
+// handleOps call still stores its operation, without them.
+func TestIndexOnceEnrichesOperationsFromHandleOpsIntegration(t *testing.T) {
+	pool := reorgTestPool(t)
+	chain := newFakeChain(t)
+	chain.appendBlock([]fakeTx{
+		{hash: "tx-handle-ops", ops: []fakeOp{{hash: "op-enriched", success: true}}},
+		{hash: "tx-other", ops: []fakeOp{{hash: "op-plain", success: true}}, notHandleOps: true},
+	})
+
+	service := newChainService(t, chain.serve(), pool, chainServiceConfig{start: 0, batch: 500, enrich: true})
+	if err := service.indexOnce(context.Background()); err != nil {
+		t.Fatalf("indexOnce: %v", err)
+	}
+
+	ops, _, err := db.ListOperations(context.Background(), pool, db.ListParams{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListOperations: %v", err)
+	}
+	got := map[string]db.UserOperation{}
+	for _, op := range ops {
+		got[hashLabel(op.UserOpHash)] = op
+	}
+
+	enriched := got["op-enriched"]
+	if hex.EncodeToString(enriched.Target) != fakeTarget || string(enriched.Calldata) != "op-enriched" {
+		t.Errorf("op-enriched target=%x calldata=%q, want %s and %q", enriched.Target, enriched.Calldata, fakeTarget, "op-enriched")
+	}
+	plain, ok := got["op-plain"]
+	if !ok {
+		t.Fatalf("op-plain was not stored; got %v", ops)
+	}
+	if plain.Target != nil || plain.Calldata != nil {
+		t.Errorf("op-plain target=%x calldata=%x, want none", plain.Target, plain.Calldata)
+	}
 }
