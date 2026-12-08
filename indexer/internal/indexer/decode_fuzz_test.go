@@ -25,9 +25,9 @@ func FuzzDecodeHandleOpsInput(f *testing.F) {
 			if len(call.Sender) != 20 || len(call.Target) != 20 {
 				t.Fatalf("call %d: sender %d bytes, target %d bytes", i, len(call.Sender), len(call.Target))
 			}
-			if len(call.Calldata) > len(input) {
-				t.Fatalf("call %d: %d bytes of calldata from %d bytes of input", i, len(call.Calldata), len(input))
-			}
+		}
+		if total := totalCalldata(calls); total > len(input) {
+			t.Fatalf("%d bytes of calldata from %d bytes of input", total, len(input))
 		}
 	})
 }

@@ -508,3 +508,41 @@ func returnsWithoutPanic(t *testing.T, word uint64, f func()) (ok bool) {
 func wordValue(data []byte, at int) uint64 {
 	return binary.BigEndian.Uint64(data[at+24 : at+32])
 }
+
+// Every op offset may point at the same tuple, so a small input could decode
+// to one copy of that tuple's callData per op.
+func TestDecodeHandleOpsInputRejectsOpsThatDecodeToMoreThanTheInput(t *testing.T) {
+	t.Parallel()
+
+	input := aliasedHandleOpsInput(64, 4<<10)
+	calls, err := decodeHandleOpsInput(input)
+	if err == nil {
+		t.Fatalf("expected error, got %d calls holding %d bytes of calldata from %d bytes of input",
+			len(calls), totalCalldata(calls), len(input))
+	}
+}
+
+// aliasedHandleOpsInput encodes k ops whose offsets all point at one tuple
+// whose execute payload is n bytes.
+func aliasedHandleOpsInput(k, n int) []byte {
+	single := buildHandleOpsInput(
+		mustAddressBytes("0000000000000000000000000000000000000001"), 1,
+		buildExecuteCallData(mustAddressBytes("00000000000000000000000000000000000000aa"), make([]byte, n)),
+	)
+	const tupleAt = 4 + 2*32 + 2*32 // selector, handleOps head, ops length, op[0] offset
+
+	out := bytes.Clone(single[:4+2*32])
+	out = append(out, uintWord(uint64(k))...)
+	for range k {
+		out = append(out, uintWord(uint64(32*k))...)
+	}
+	return append(out, single[tupleAt:]...)
+}
+
+func totalCalldata(calls []operationCall) int {
+	total := 0
+	for _, call := range calls {
+		total += len(call.Calldata)
+	}
+	return total
+}
