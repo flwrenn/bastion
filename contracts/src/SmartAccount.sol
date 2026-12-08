@@ -285,6 +285,9 @@ contract SmartAccount is BaseAccount, Initializable {
     ///         [132:136] — inner function selector (first 4 bytes of data)
     ///
     ///         Security invariants:
+    ///         - The target word must be a clean address (upper 12 bytes zero), as
+    ///           Solidity's decoder requires. Otherwise validation would pass ops
+    ///           that execute() reverts on.
     ///         - Offset must equal 0x60 (canonical ABI encoding). Non-canonical offsets
     ///           would let an attacker place the allowed selector where we check while
     ///           encoding a different selector where Solidity actually decodes.
@@ -310,9 +313,9 @@ contract SmartAccount is BaseAccount, Initializable {
             return SIG_VALIDATION_FAILED;
         }
 
-        address target = address(bytes20(callData[16:36]));
-
-        if (target != sk.allowedTarget) {
+        // Whole-word compare: dirty upper 12 bytes pass a bytes20 slice but make
+        // execute()'s ABI decoder revert, burning the op's gas after validation.
+        if (bytes32(callData[4:36]) != bytes32(uint256(uint160(sk.allowedTarget)))) {
             return SIG_VALIDATION_FAILED;
         }
 
