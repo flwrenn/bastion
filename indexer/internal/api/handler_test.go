@@ -720,6 +720,7 @@ func TestListOperationsRejectsOffsetAboveMax(t *testing.T) {
 		{"?offset=10000", http.StatusOK},
 		{"?offset=10001", http.StatusBadRequest},
 		{"?offset=20000", http.StatusBadRequest},
+		{"?offset=9223372036854775808", http.StatusBadRequest}, // overflows int64
 	}
 	for _, tt := range tests {
 		t.Run(tt.query, func(t *testing.T) {
