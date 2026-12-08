@@ -118,10 +118,12 @@ class IndexerFeed {
 
 			ws.onopen = () => {
 				this.status = 'connected';
-				this.reconnectDelay = RECONNECT_DELAY;
 				this.stopPolling();
 				this.startStatsRefresh(); // Restart stats if stopped during outage.
-				if (this.resyncBaseline !== null) this.refresh();
+				// A pending resync keeps the backoff until a fresh page lands, so a
+				// REST outage does not turn into a reconnect loop.
+				if (this.resyncBaseline === null) this.reconnectDelay = RECONNECT_DELAY;
+				else this.refresh();
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
@@ -275,6 +277,7 @@ class IndexerFeed {
 				}
 			}
 			this.resyncBaseline = null;
+			this.reconnectDelay = RECONNECT_DELAY;
 		}
 		for (const op of page) {
 			this.addOperation(op);
