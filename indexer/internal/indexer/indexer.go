@@ -371,8 +371,13 @@ func (s *Service) indexOnce(ctx context.Context) error {
 
 		from := s.rewindFrom(safeHead)
 		if from > safeHead {
-			slog.Warn("cursor ahead of safe head, which is below the start block; skipping iteration",
+			// The safe head is below the start block: delete every row and
+			// leave nothing to rescan until the chain grows back.
+			slog.Warn("cursor ahead of safe head, which is below the start block; deleting all rows",
 				"cursor", cursor, "safe_head", safeHead, "start_block", s.cfg.StartBlock)
+			if _, err := db.ReplaceEventsFromBlock(ctx, s.pool, s.cfg.StateKey, safeHead+1, safeHead, nil, nil, nil); err != nil {
+				return fmt.Errorf("trim rows above safe head %d: %w", safeHead, err)
+			}
 			return nil
 		}
 		// One transaction deletes every row from `from` up, including those
