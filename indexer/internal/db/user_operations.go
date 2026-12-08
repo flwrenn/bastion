@@ -97,8 +97,9 @@ const upsertUserOperationRevertSQL = `
 // the operation, and every stored row of that operation is replaced.
 //
 // It returns the operations whose stored form is new: an operation stored
-// before with the same transaction, log index, block, timestamp, outcome, and
-// revert reason is left out, since a client would see nothing change.
+// before with the same transaction, log index, block, timestamp, outcome,
+// revert reason, target, and calldata is left out, since a client would see
+// nothing change.
 func ReplaceEventsFromBlock(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -148,7 +149,7 @@ func ReplaceEventsFromBlock(
 		DELETE FROM user_operations
 		WHERE block_number >= $1 OR user_op_hash = ANY($2)
 		RETURNING user_op_hash, tx_hash, log_index, block_number, block_timestamp,
-			success, actual_gas_cost::text, actual_gas_used::text
+			success, actual_gas_cost::text, actual_gas_used::text, target, calldata
 	`, from, hashes)
 	if err != nil {
 		return nil, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
@@ -158,7 +159,7 @@ func ReplaceEventsFromBlock(
 		var op UserOperation
 		if err := rows.Scan(
 			&op.UserOpHash, &op.TxHash, &op.LogIndex, &op.BlockNumber, &op.BlockTimestamp,
-			&op.Success, &op.ActualGasCost, &op.ActualGasUsed,
+			&op.Success, &op.ActualGasCost, &op.ActualGasUsed, &op.Target, &op.Calldata,
 		); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan deleted user_operation: %w", err)
@@ -319,9 +320,9 @@ func ReplaceEventsFromBlock(
 
 func inclusionKey(op UserOperation, revertReason []byte) string {
 	return fmt.Sprintf(
-		"%x/%x/%d/%d/%d/%t/%s/%s/%x",
+		"%x/%x/%d/%d/%d/%t/%s/%s/%x/%x/%x",
 		op.UserOpHash, op.TxHash, op.LogIndex, op.BlockNumber, op.BlockTimestamp,
-		op.Success, op.ActualGasCost, op.ActualGasUsed, revertReason,
+		op.Success, op.ActualGasCost, op.ActualGasUsed, revertReason, op.Target, op.Calldata,
 	)
 }
 
