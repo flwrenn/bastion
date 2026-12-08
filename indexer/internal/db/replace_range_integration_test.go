@@ -103,6 +103,18 @@ func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T)
 		t.Fatalf("replace range again: %v", err)
 	}
 	assertOperations(t, "added after re-execution", added, "op-kept")
+
+	// A re-executed failure can also revert with a different reason, which
+	// clients display.
+	for _, reason := range []string{"balance=5", "balance=7"} {
+		failed := rangeRevert(reexecuted)
+		failed.RevertReason = []byte(reason)
+		added, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, movedLater}, nil, []UserOperationRevert{failed})
+		if err != nil {
+			t.Fatalf("replace range with revert reason %q: %v", reason, err)
+		}
+		assertOperations(t, "added after reverting with "+reason, added, "op-kept")
+	}
 }
 
 // A reorg usually re-includes the same UserOperation in a different
