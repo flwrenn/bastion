@@ -123,8 +123,7 @@ class IndexerFeed {
 					return; // Ignore malformed messages.
 				}
 				if (msg.type === 'resync') {
-					// The server dropped operations it could not deliver in time.
-					this.loadLatest();
+					this.resync();
 				} else if (typeof msg.userOpHash === 'string') {
 					this.addOperation(msg as UserOperation);
 				}
@@ -216,19 +215,50 @@ class IndexerFeed {
 		}
 	}
 
-	/** Load the most recent operations from the REST API (page load and resync). */
-	private async loadLatest() {
+	/** Fetch the most recent operations from the REST API, or null if the request fails. */
+	private async fetchLatest(): Promise<UserOperation[] | null> {
 		const signal = this.abort?.signal;
 		try {
-			const apiUrl = indexerUrl() + '/api/operations';
-			const res = await fetch(`${apiUrl}?limit=50`, { signal });
-			if (!res.ok) return;
+			const res = await fetch(`${indexerUrl()}/api/operations?limit=50`, { signal });
+			if (!res.ok) return null;
 			const body: { data: UserOperation[] } = await res.json();
-			for (const op of body.data) {
+			return body.data;
+		} catch {
+			return null;
+		}
+	}
+
+	/** Initial page load. On failure the WebSocket or polling fills the feed. */
+	private async loadLatest() {
+		for (const op of (await this.fetchLatest()) ?? []) {
+			this.addOperation(op);
+		}
+	}
+
+	/**
+	 * The server dropped messages it could not deliver. When the fresh page
+	 * shares no row with the feed, the old rows would sit behind a hole, so
+	 * they are replaced. When REST fails too, closing the socket hands
+	 * recovery to the polling and reconnect path, which keeps retrying.
+	 */
+	private async resync() {
+		const ws = this.ws;
+		const shown = new Set(this.operations.map((o) => o.userOpHash));
+		const page = await this.fetchLatest();
+		if (page === null) {
+			if (ws !== null && ws === this.ws) ws.close();
+			return;
+		}
+		if (page.length > 0 && !page.some((o) => shown.has(o.userOpHash))) {
+			const arrivedDuringFetch = this.operations.filter((o) => !shown.has(o.userOpHash));
+			this.operations = [];
+			this.seenHashes = new Set();
+			for (const op of arrivedDuringFetch) {
 				this.addOperation(op);
 			}
-		} catch {
-			// Will be populated by WS or polling.
+		}
+		for (const op of page) {
+			this.addOperation(op);
 		}
 	}
 
