@@ -29,9 +29,10 @@ type Service struct {
 
 	// OnOperationsIndexed is called with the operations a commit newly made
 	// canonical. A rescan that finds an operation unchanged does not report
-	// it again; a reorg that moves it does, and so does the return of rows a
-	// cursor trim deleted. Delivery is at most once: a commit whose
-	// acknowledgement is lost is not reported. It is safe to leave nil.
+	// it again; a reorg that moves it does, and so does the return of an
+	// inclusion that a reorg or cursor trim deleted. Delivery is at most
+	// once: a commit whose acknowledgement is lost is not reported. It is
+	// safe to leave nil.
 	OnOperationsIndexed func([]db.UserOperation)
 }
 
