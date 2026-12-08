@@ -16,9 +16,15 @@ type ListParams struct {
 	Offset int
 }
 
+// MaxListOffset bounds how deep OFFSET pagination may go, since Postgres
+// scans and discards every skipped row.
+const MaxListOffset = 10000
+
 // ClampListParams normalises pagination values to safe defaults.
 // It is exported so the API handler can clamp before calling ListOperations
-// and echo the effective values in the response.
+// and echo the effective values in the response. Offsets above
+// MaxListOffset are left alone: clamping them would return a page the
+// caller did not ask for, so the handler rejects them instead.
 func ClampListParams(p *ListParams) {
 	if p.Limit <= 0 {
 		p.Limit = 20
@@ -28,9 +34,6 @@ func ClampListParams(p *ListParams) {
 	}
 	if p.Offset < 0 {
 		p.Offset = 0
-	}
-	if p.Offset > 10000 {
-		p.Offset = 10000
 	}
 }
 

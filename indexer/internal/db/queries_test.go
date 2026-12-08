@@ -32,7 +32,7 @@ func TestListOperationsClampsPagination(t *testing.T) {
 		{"negative limit defaults to 20", -5, 0, 20, 0},
 		{"over-100 clamped to 100", 200, 0, 100, 0},
 		{"negative offset clamped to 0", 10, -3, 10, 0},
-		{"over-10000 offset clamped to 10000", 20, 20000, 20, 10000},
+		{"over-10000 offset left for the handler to reject", 20, 20000, 20, 20000},
 		{"valid values unchanged", 50, 10, 50, 10},
 	}
 
