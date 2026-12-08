@@ -235,18 +235,6 @@ func (c *fakeChain) answer(method string, params []json.RawMessage) (any, string
 		}
 		return c.blocks[n].header(), ""
 
-	case "eth_getBlockByHash":
-		var hash string
-		if err := json.Unmarshal(params[0], &hash); err != nil {
-			return nil, err.Error()
-		}
-		c.blockFetches++
-		block, ok := c.byHash[strings.ToLower(hash)]
-		if !ok {
-			return nil, ""
-		}
-		return block.header(), ""
-
 	case "eth_getTransactionByHash":
 		var hash string
 		if err := json.Unmarshal(params[0], &hash); err != nil {
