@@ -96,9 +96,9 @@ const upsertUserOperationRevertSQL = `
 // stored below fromBlock therefore means a reorg deeper than the rescan moved
 // the operation, and every stored row of that operation is replaced.
 //
-// It returns the operations that were not stored before with the same
-// transaction, log index, block, and timestamp: the inclusions this call made
-// canonical.
+// It returns the operations whose stored form is new: an operation stored
+// before with the same transaction, log index, block, timestamp, and outcome
+// is left out, since a client would see nothing change.
 func ReplaceEventsFromBlock(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -147,7 +147,8 @@ func ReplaceEventsFromBlock(
 	rows, err := tx.Query(ctx, `
 		DELETE FROM user_operations
 		WHERE block_number >= $1 OR user_op_hash = ANY($2)
-		RETURNING user_op_hash, tx_hash, log_index, block_number, block_timestamp
+		RETURNING user_op_hash, tx_hash, log_index, block_number, block_timestamp,
+			success, actual_gas_cost::text, actual_gas_used::text
 	`, from, hashes)
 	if err != nil {
 		return nil, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
@@ -155,7 +156,10 @@ func ReplaceEventsFromBlock(
 	replaced := make(map[string]struct{})
 	for rows.Next() {
 		var op UserOperation
-		if err := rows.Scan(&op.UserOpHash, &op.TxHash, &op.LogIndex, &op.BlockNumber, &op.BlockTimestamp); err != nil {
+		if err := rows.Scan(
+			&op.UserOpHash, &op.TxHash, &op.LogIndex, &op.BlockNumber, &op.BlockTimestamp,
+			&op.Success, &op.ActualGasCost, &op.ActualGasUsed,
+		); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan deleted user_operation: %w", err)
 		}
@@ -284,7 +288,11 @@ func ReplaceEventsFromBlock(
 }
 
 func inclusionKey(op UserOperation) string {
-	return fmt.Sprintf("%x/%x/%d/%d/%d", op.UserOpHash, op.TxHash, op.LogIndex, op.BlockNumber, op.BlockTimestamp)
+	return fmt.Sprintf(
+		"%x/%x/%d/%d/%d/%t/%s/%s",
+		op.UserOpHash, op.TxHash, op.LogIndex, op.BlockNumber, op.BlockTimestamp,
+		op.Success, op.ActualGasCost, op.ActualGasUsed,
+	)
 }
 
 func toInt64(v uint64) (int64, error) {
