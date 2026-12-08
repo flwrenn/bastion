@@ -200,40 +200,50 @@ All four project contracts are deployed and verified on Sepolia. Addresses are c
 
 ## Demo Walkthrough
 
-End-to-end flow an evaluator can reproduce in ~5 minutes after completing [Quick Start](#quick-start). Every UserOp below is sponsored by the Pimlico paymaster — **no Sepolia ETH required** in the connecting wallet.
+This walkthrough runs every flow in the app against Sepolia. Finish [Quick Start](#quick-start) first. The Pimlico paymaster sponsors every UserOp, so the connected wallet needs no Sepolia ETH.
 
 ### Prerequisites
 
-- Browser wallet (MetaMask, Rabby, …) with any Sepolia-capable account. No funding required.
-- A Pimlico API key with paymaster sponsorship enabled (free tier is sufficient).
-- Indexer, frontend, and Postgres running locally (Quick Start covers this).
+- A browser wallet that injects `window.ethereum`, such as MetaMask or Rabby. The account needs no funds.
+- A Pimlico API key in `PUBLIC_PIMLICO_API_KEY`, on a plan that sponsors Sepolia UserOps.
+- The indexer, the frontend, and Postgres running locally. Quick Start covers this.
 
 ### Steps
 
-1. **Open `http://localhost:5173/` and connect your wallet.** The app issues `wallet_switchEthereumChain` to Sepolia automatically — approve if prompted.
+After each step's title, bold text is the exact text shown in the UI. Each owner-signed step opens a wallet signature request for the UserOp hash (`personal_sign`), not a transaction.
 
-2. **Observe the counterfactual SmartAccount address.** Derived via `SmartAccountFactory.getAddress(owner, 0)`. An `eth_getCode` call returns `0x`, confirming the account has not been deployed yet — this is an important property of ERC-4337: the address is usable before deployment.
+1. **Connect the wallet.** Open `http://localhost:5173/` and click **Connect Wallet**. If the wallet is on another network, the app asks it to switch to Sepolia with `wallet_switchEthereumChain`, or to add Sepolia with `wallet_addEthereumChain`. Approve the request. Under **Dashboard**, **Address** shows your wallet address and **Network** shows `Sepolia`.
 
-3. **Click *Deploy Account*.** The frontend submits a sponsored no-op UserOp with `initCode` set to the factory + `createAccount` calldata. The EntryPoint deploys the proxy in the same transaction that runs `validateUserOp`. Post-deploy, `getCode` returns non-empty bytecode. The Jiffyscan link in the success toast shows the UserOp lifecycle (validation → deploy → execute).
+2. **Read the counterfactual address.** Under **Smart Account**, the card shows **Account Address**, which the app gets from `SmartAccountFactory.getAddress(owner, 0)`. **Status** reads **Not deployed** because `eth_getCode` returns `0x` for that address. The address is known before any code exists there. The **Interact** and **Session Keys** sections appear only after deployment.
 
-4. **Open the Counter card, click *Increment*.** Encoded as `SmartAccount.execute(counter, 0, abi.encodeCall(Counter.increment, ()))`, signed by the owner, sponsored by Pimlico. `Counter.getCount(smartAccount)` reflects the new value. The `UserOperationEvent` emitted by the EntryPoint appears in the indexer feed (step 11) within one poll cycle.
+3. **Deploy the account.** Click **Deploy Account** and sign. The app sends a sponsored UserOp whose call is an empty `execute` to the account itself. Because the account has no code yet, the UserOp also carries the factory address and the `createAccount(owner, 0)` calldata. The EntryPoint deploys the proxy before it validates the UserOp, all in one transaction. A **UserOp Hash** row links to Jiffyscan. After the receipt, the app checks `eth_getCode` again and **Status** changes to **Deployed**.
 
-5. **Open the Faucet card, click *Claim Tokens*.** Same pattern, targeting `FaucetToken.claim()`. The card refreshes the connecting wallet's `BFT` balance after the UserOp lands. Useful as a second sponsored owner-flow data point before moving to session keys.
+4. **Increment the counter.** In the **Counter** card, click **Increment** and sign. The UserOp calls `SmartAccount.execute(counter, 0, data)` with `data` set to `Counter.increment()`. After the receipt, **Count** reloads from `Counter.getCount(account)`, and **UserOp** (Jiffyscan) and **Tx** (Etherscan) links appear. The indexer records the UserOp once its block is `INDEXER_CONFIRMATIONS` blocks deep (default `3`).
 
-6. **Open *Session Keys*, click *Generate*.** The browser creates a fresh secp256k1 keypair entirely in memory — the private key never leaves the page and is **not** persisted. Pick:
-   - **Target:** `Counter` or `FaucetToken`
-   - **Selector:** one of `increment()`, `claim()`, or `transfer(address,uint256)`
-   - **Valid window:** `validAfter` / `validUntil` (UNIX seconds)
+5. **Claim tokens.** In the **Faucet Token** card, click **Claim Tokens** and sign. The UserOp calls `FaucetToken.claim()` through `execute` in the same way. **Balance** shows the smart account's `BFT` balance, which grows by 100. `FaucetToken` allows one claim per address per hour, so a second claim within the hour reverts with `ClaimCooldown` and the card shows an error.
 
-7. **Click *Register*.** The frontend submits an owner-signed UserOp whose inner `execute` call targets the SmartAccount itself and invokes `registerSessionKey(publicKey, target, selector, validAfter, validUntil)`. Emits `SessionKeyAdded`. **Copy the session-key private key now** — it only exists in browser memory; a page reload loses it forever.
+6. **Create a session key.** In the **Register Session Key** card, click **Generate**. The browser creates a new key pair in page memory and fills **Key Address**. The private key appears under **Private key (save for session key demo)** with a **Copy** button. The app never stores it. Set the rest of the form:
 
-8. **Open `http://localhost:5173/session` in a new tab.** Paste the SmartAccount address and the session-key private key, click *Load*. The page reads `sessionKeys(publicKey)` on-chain to verify scope (target, selector, window) and cross-checks that the caller's public key matches.
+   - **Target Contract**: `Counter`
+   - **Allowed Function**: `increment()`
+   - **Valid for (minutes)**: keep `60`, or enter any whole number from 1 up
 
-9. **In the Permissions card, click *Execute*.** The session-key-flow helper signs a UserOp locally with the session-key private key (never prompting the wallet), submits it through Pimlico's bundler, and the paymaster sponsors gas. The SmartAccount's `validateUserOp` walks into `_validateSessionKey`, which checks signer ∈ active session keys, inner call target matches `target`, 4-byte selector matches `selector`, and `block.timestamp ∈ [validAfter, validUntil]`. Jiffyscan + Etherscan links appear on success.
+   The key's `validAfter` is the moment you click **Register Key**, and `validUntil` is that moment plus the minutes you entered. Use `Counter` with `increment()` for this walkthrough. A key for `transfer(address,uint256)` registers, but `/session` runs only functions without arguments. A key for `claim()` runs, but step 5 started the account's one-hour cooldown, so the claim fails until the hour passes.
 
-10. **Return to the first tab, click *Revoke* on the session key.** Owner-signed UserOp calling `revokeSessionKey(publicKey)`. Emits `SessionKeyRevoked`. Re-running step 9 now fails at `validateUserOp` — the EntryPoint surfaces `SIG_VALIDATION_FAILED` and the bundler rejects the op.
+7. **Register the key.** Click **Register Key** and sign. The UserOp's `callData` is `registerSessionKey(key, target, selector, validAfter, validUntil)` itself, not an `execute` call. The EntryPoint calls the function directly, so `onlyOwnerOrEntryPoint` passes. An `execute` call from the account to itself would revert, because the inner call's `msg.sender` is the account. The contract emits `SessionKeyAdded`, and the key appears under **Registered Keys** with the status **Active**. Click **Copy private key** if you have not copied it yet. The list exists only in page memory, so reloading the tab loses the list and the private key.
 
-11. **Open `http://localhost:5173/indexer`.** The WebSocket feed streams every `UserOperationEvent` from the demo in order. The stats panel shows total ops, success rate, sponsored-% (should be 100% — paymaster covered all ops), and unique senders. Etherscan links on each row let the evaluator cross-check the on-chain transaction.
+8. **Load the key on `/session`.** Open `http://localhost:5173/session` in a new tab. This page does not use the wallet. Fill in the form:
+
+   - **SmartAccount Address**: the full account address. The **Account Address** on `/` is shortened, so click it and copy the full address from Etherscan.
+   - **Session Key Private Key**: the private key from step 6.
+
+   Click **Load Session Key**. The page derives the key's address from the private key and reads `sessionKeys(keyAddress)` and `owner()` from the account. The **Session Key Permissions** card shows **Allowed Target**, **Allowed Function**, **Valid From**, **Valid Until**, and **Status** reads **Active**. If the account has no entry for the key, the page shows `No session key registered for this address on the SmartAccount`.
+
+9. **Execute with the session key.** Click **Execute increment()**. The page signs the UserOp with the session key, so the wallet shows no request, and Pimlico sponsors it. The call is `execute(counter, 0, 0xd09de08a)`. During `validateUserOp`, the account recovers the signer and finds it in `sessionKeys`. `_validateSessionKey` then checks that the outer call is `execute`, the target is the allowed target, the value is 0, the calldata uses the canonical ABI layout, and the inner selector is the allowed selector. It returns `validAfter` and `validUntil` in the validation data, and the EntryPoint rejects the UserOp outside that window. **UserOp** and **Tx** links appear when the UserOp lands.
+
+10. **Revoke the key.** Go back to the first tab. Under **Registered Keys**, click **Revoke** and sign. The UserOp calls `revokeSessionKey(key)` directly. The contract deletes the entry and emits `SessionKeyRevoked`, and the status changes to **Revoked**. On `/session`, click **Load Session Key** again. The page now shows `No session key registered for this address on the SmartAccount`. A UserOp signed by the revoked key fails validation, because `_validateSessionKey` returns `SIG_VALIDATION_FAILED` for a signer with no entry.
+
+11. **Watch the indexer.** Open `http://localhost:5173/indexer`. The status next to **Indexer Live Feed** reads **Live** while the WebSocket is open. It reads **Polling (REST)** while the page falls back to polling the REST API every 5 seconds. The table lists the newest UserOps first. It loads the latest 50 on open, adds each new one from the feed, and keeps at most 200. Your UserOps show your account in **Sender** and Pimlico's paymaster with a **Sponsored** badge. The step 3 UserOp also has a **Deployed** badge. Each row links the sender, block, and transaction to Etherscan. The stats tiles (**Total UserOps**, **Success Rate**, **Sponsored**, **Accounts Deployed**, and **Unique Senders**) refresh every 30 seconds and count every UserOp the indexer has stored. The indexer stores every UserOp that the shared Sepolia EntryPoint emits from `INDEXER_START_BLOCK` on, not only yours. **Sponsored** is the share of those UserOps that named a paymaster, so it can be below 100%.
 
 12. **(Optional) Observe reorg resilience.** Kill the indexer mid-demo (`Ctrl-C` on `make indexer-dev` / `make dev`) and restart it. On boot it resumes from the persisted cursor and rewinds `INDEXER_REORG_WINDOW` blocks to re-index anything that might have reorged in that window. The feed catches back up without double-counting — atomic `ReplaceOperationsAndSetCursor` deletes the rewound range and re-inserts in one transaction.
 
