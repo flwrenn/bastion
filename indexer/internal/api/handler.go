@@ -52,6 +52,10 @@ func (h *Handler) ListOperations(w http.ResponseWriter, r *http.Request) {
 		Offset: intQuery(r, "offset", 0),
 	}
 	db.ClampListParams(&params)
+	if params.Offset > db.MaxListOffset {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("offset must be at most %d", db.MaxListOffset))
+		return
+	}
 
 	if s := strings.TrimSpace(r.URL.Query().Get("sender")); s != "" {
 		if len(s) != 42 { // "0x" + 40 hex chars = 20 bytes

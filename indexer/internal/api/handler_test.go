@@ -235,7 +235,7 @@ func TestClampedParamsFromQuery(t *testing.T) {
 		{"over-max limit clamped to 100", "?limit=200", 100, 0},
 		{"zero limit defaults to 20", "?limit=0", 20, 0},
 		{"negative offset clamped to 0", "?offset=-5", 20, 0},
-		{"over-max offset clamped to 10000", "?offset=20000", 20, 10000},
+		{"over-max offset left for the handler to reject", "?offset=20000", 20, 20000},
 		{"combined out-of-range", "?limit=999&offset=-1", 100, 0},
 	}
 
