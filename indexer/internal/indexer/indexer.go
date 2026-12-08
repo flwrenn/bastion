@@ -379,7 +379,10 @@ func (s *Service) indexOnce(ctx context.Context) error {
 	}
 
 	if trimmedCursor {
-		from, to := rewindRangeToSafeHead(safeHead, s.cfg.ReorgWindow)
+		from, to := s.rewindFrom(safeHead), safeHead
+		if from > to {
+			return nil
+		}
 		slog.Info("resyncing rewind window after cursor trim", "from", from, "to", to)
 		if err := s.indexRange(ctx, from, to); err != nil {
 			return err
@@ -467,11 +470,17 @@ func (s *Service) safeHead(ctx context.Context) (uint64, bool, error) {
 	return latest - s.cfg.Confirmations, true, nil
 }
 
-func rewindRangeToSafeHead(safeHead uint64, reorgWindow uint64) (uint64, uint64) {
-	if safeHead > reorgWindow {
-		return safeHead - reorgWindow, safeHead
+// rewindFrom is the first block a pass rescans when block was the last one
+// indexed: ReorgWindow blocks back, but never below INDEXER_START_BLOCK.
+func (s *Service) rewindFrom(block uint64) uint64 {
+	from := uint64(0)
+	if block > s.cfg.ReorgWindow {
+		from = block - s.cfg.ReorgWindow
 	}
-	return 0, safeHead
+	if s.cfg.HasStartBlock && from < s.cfg.StartBlock {
+		from = s.cfg.StartBlock
+	}
+	return from
 }
 
 func (s *Service) planScanRange(cursor uint64, hasCursor bool, safeHead uint64) (uint64, uint64, bool) {
@@ -483,11 +492,7 @@ func (s *Service) planScanRange(cursor uint64, hasCursor bool, safeHead uint64) 
 		if cursor >= safeHead {
 			return 0, 0, false
 		}
-		if cursor > s.cfg.ReorgWindow {
-			from = cursor - s.cfg.ReorgWindow
-		} else {
-			from = 0
-		}
+		from = s.rewindFrom(cursor)
 	} else if s.cfg.HasStartBlock {
 		from = s.cfg.StartBlock
 	} else {
