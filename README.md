@@ -162,6 +162,28 @@ Optional indexer env vars:
 - `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`)
 - `INDEXER_ALLOW_CURSOR_TRIM` — allow destructive trim when cursor is ahead of safe head (default `false`)
 
+#### Indexer API
+
+The indexer listens on `PORT` (default `3001`).
+
+| Endpoint | Response |
+| --- | --- |
+| `GET /api/operations` | `{"data": [...], "total": n, "limit": n, "offset": n}`, newest first. |
+| `GET /api/operations/{userOpHash}` | One operation, or `404`. |
+| `GET /api/stats` | Totals and rates for all indexed operations. |
+| `GET /ws` | WebSocket live feed. |
+| `GET /readyz` | `200` when the database answers, `503` otherwise. |
+
+`GET /api/operations` takes these query parameters:
+
+- `limit`: page size. The default is `20`, and values above `100` become `100`.
+- `offset`: rows to skip. Values above `10000` return `400`.
+- `sender`: a `0x`-prefixed 20-byte address that filters the results.
+
+`total` counts every row that matches the filter, on every page. A page past the last row returns `data: []` with the real `total`. The response echoes the `limit` and `offset` that the server applied.
+
+The WebSocket feed sends one JSON text message per operation, in the same shape as a `data` item. When a client falls too far behind (more than 1024 queued messages), the server drops that client's queued messages and sends `{"type":"resync"}` instead. On `resync`, refetch the latest page through `GET /api/operations` and deduplicate by `userOpHash`. A client that stops reading is disconnected when a write to it times out after 5 seconds.
+
 ### Makefile (all components)
 
 ```sh
