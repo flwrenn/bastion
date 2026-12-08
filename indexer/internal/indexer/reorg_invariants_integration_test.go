@@ -19,8 +19,9 @@ import (
 //	    row sits above the cursor;
 //	I2  the cursor moves backward only through reorg handling, atomically
 //	    with the deletes that go with it;
-//	I3  OnOperationsIndexed reports each canonical inclusion once, except that
-//	    an inclusion a reorg or cursor trim deleted is reported again when it
+//	I3  OnOperationsIndexed reports each canonical inclusion once, as clients
+//	    see it (block number and timestamp, not block hash), except that an
+//	    inclusion a reorg or cursor trim deleted is reported again when it
 //	    comes back;
 //	I4  nothing below INDEXER_START_BLOCK is fetched or stored;
 //	I5  every stored timestamp is the timestamp of the canonical block.
