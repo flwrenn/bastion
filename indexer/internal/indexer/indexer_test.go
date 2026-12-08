@@ -72,17 +72,35 @@ func TestPlanScanRange_StartBlockAboveSafeHead(t *testing.T) {
 	}
 }
 
-func TestRewindRangeToSafeHead(t *testing.T) {
+func TestRewindFrom(t *testing.T) {
 	t.Parallel()
 
-	from, to := rewindRangeToSafeHead(100, 20)
-	if from != 80 || to != 100 {
-		t.Fatalf("expected [80,100], got [%d,%d]", from, to)
+	tests := []struct {
+		name  string
+		cfg   Config
+		block uint64
+		want  uint64
+	}{
+		{"window back", Config{ReorgWindow: 20}, 100, 80},
+		{"floors at genesis", Config{ReorgWindow: 20}, 5, 0},
+		{"floors at start block", Config{ReorgWindow: 20, HasStartBlock: true, StartBlock: 90}, 100, 90},
+		{"unset start block ignored", Config{ReorgWindow: 20, StartBlock: 90}, 100, 80},
 	}
+	for _, tt := range tests {
+		svc := Service{cfg: tt.cfg}
+		if got := svc.rewindFrom(tt.block); got != tt.want {
+			t.Errorf("%s: rewindFrom(%d) = %d, want %d", tt.name, tt.block, got, tt.want)
+		}
+	}
+}
 
-	from, to = rewindRangeToSafeHead(5, 20)
-	if from != 0 || to != 5 {
-		t.Fatalf("expected [0,5], got [%d,%d]", from, to)
+func TestPlanScanRange_RewindStopsAtStartBlock(t *testing.T) {
+	t.Parallel()
+
+	svc := Service{cfg: Config{ReorgWindow: 5, HasStartBlock: true, StartBlock: 18}}
+	from, to, ok := svc.planScanRange(20, true, 30)
+	if !ok || from != 18 || to != 30 {
+		t.Fatalf("expected range [18,30], got [%d,%d] ok=%v", from, to, ok)
 	}
 }
 
