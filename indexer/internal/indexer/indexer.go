@@ -353,7 +353,6 @@ func (s *Service) indexOnce(ctx context.Context) error {
 		return nil
 	}
 
-	trimmedCursor := false
 	if hasCursor && cursor > safeHead {
 		delta := cursor - safeHead
 		if !s.cfg.AllowCursorTrim {
@@ -369,6 +368,14 @@ func (s *Service) indexOnce(ctx context.Context) error {
 			return nil
 		}
 
+		from := s.rewindFrom(safeHead)
+		if from > safeHead {
+			slog.Warn("cursor ahead of safe head, which is below the start block; skipping iteration",
+				"cursor", cursor, "safe_head", safeHead, "start_block", s.cfg.StartBlock)
+			return nil
+		}
+		// One transaction deletes every row from `from` up, including those
+		// above the safe head, and moves the cursor back to the safe head.
 		slog.Warn(
 			"cursor ahead of safe head; trimming future rows",
 			"cursor",
@@ -377,24 +384,10 @@ func (s *Service) indexOnce(ctx context.Context) error {
 			safeHead,
 			"delta",
 			delta,
+			"resync_from",
+			from,
 		)
-		if err := db.TrimEventsAboveBlockAndSetCursor(ctx, s.pool, s.cfg.StateKey, safeHead); err != nil {
-			return fmt.Errorf("reconcile cursor to safe head: %w", err)
-		}
-		cursor = safeHead
-		trimmedCursor = true
-	}
-
-	if trimmedCursor {
-		from, to := s.rewindFrom(safeHead), safeHead
-		if from > to {
-			return nil
-		}
-		slog.Info("resyncing rewind window after cursor trim", "from", from, "to", to)
-		if err := s.indexRange(ctx, from, to); err != nil {
-			return err
-		}
-		return nil
+		return s.indexRange(ctx, from, safeHead)
 	}
 
 	from, to, ok := s.planScanRange(cursor, hasCursor, safeHead)
@@ -414,7 +407,16 @@ func (s *Service) indexOnce(ctx context.Context) error {
 
 	for batchFrom := from; batchFrom <= to; {
 		batchTo := batchFrom + s.cfg.BatchSize - 1
-		if batchTo > to || batchTo < batchFrom {
+		if batchTo < batchFrom {
+			batchTo = to
+		}
+		// The rewound blocks [from, cursor] are replaced in the same
+		// transaction as the first new block, so a failure part way through
+		// the rewind leaves the stored rows and cursor as they were.
+		if hasCursor && batchFrom == from && batchTo <= cursor {
+			batchTo = cursor + 1
+		}
+		if batchTo > to {
 			batchTo = to
 		}
 		batchIndex++
@@ -527,26 +529,28 @@ func (s *Service) validateInitialBackfillConfig(hasCursor bool) error {
 	)
 }
 
-func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint64) error {
-	if fromBlock > toBlock {
-		return fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
-	}
-
-	if err := s.indexRangeAttempt(ctx, fromBlock, toBlock); err != nil {
-		if isRPCResponseTooLarge(err) && fromBlock < toBlock {
-			mid := fromBlock + (toBlock-fromBlock)/2
-			if err := s.indexRange(ctx, fromBlock, mid); err != nil {
-				return err
-			}
-			return s.indexRange(ctx, mid+1, toBlock)
+// fetchLogs reads the EntryPoint logs of [fromBlock, toBlock] in requests of
+// at most BatchSize blocks, halving any request whose response is too large.
+func (s *Service) fetchLogs(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
+	var logs []rpcLog
+	for chunkFrom := fromBlock; ; {
+		chunkTo := chunkFrom + s.cfg.BatchSize - 1
+		if chunkTo > toBlock || chunkTo < chunkFrom {
+			chunkTo = toBlock
 		}
-		return err
+		chunk, err := s.fetchLogChunk(ctx, chunkFrom, chunkTo)
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, chunk...)
+		if chunkTo == toBlock {
+			return logs, nil
+		}
+		chunkFrom = chunkTo + 1
 	}
-
-	return nil
 }
 
-func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlock uint64) error {
+func (s *Service) fetchLogChunk(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
 	logs, err := s.rpc.getLogs(
 		ctx,
 		s.entryPoint,
@@ -558,8 +562,35 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 		fromBlock,
 		toBlock,
 	)
+	if err == nil {
+		return logs, nil
+	}
+	if !isRPCResponseTooLarge(err) || fromBlock == toBlock {
+		return nil, fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
+	}
+	mid := fromBlock + (toBlock-fromBlock)/2
+	left, err := s.fetchLogChunk(ctx, fromBlock, mid)
 	if err != nil {
-		return fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
+		return nil, err
+	}
+	right, err := s.fetchLogChunk(ctx, mid+1, toBlock)
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
+}
+
+// indexRange stores the canonical events of [fromBlock, toBlock] in place of
+// every stored row from fromBlock up, and moves the cursor to toBlock, in one
+// transaction.
+func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint64) error {
+	if fromBlock > toBlock {
+		return fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
+	}
+
+	logs, err := s.fetchLogs(ctx, fromBlock, toBlock)
+	if err != nil {
+		return err
 	}
 
 	// Filter out removed logs; group by topic0 so we can dispatch each to its
@@ -750,12 +781,11 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 		}
 	}
 
-	if err := db.ReplaceEventsAndSetCursor(
+	if err := db.ReplaceEventsFromBlock(
 		ctx,
 		s.pool,
 		s.cfg.StateKey,
 		fromBlock,
-		toBlock,
 		toBlock,
 		operations,
 		deployments,
