@@ -73,6 +73,10 @@ class IndexerFeed {
 	private pollFailures = 0;
 	private statsFailures = 0;
 	private reconnectDelay = RECONNECT_DELAY;
+	/** Set by a resync message; cleared once a fresh REST page has been applied. */
+	private resyncPending = false;
+	/** Bumped by every REST page request so a superseded response is dropped. */
+	private pageSeq = 0;
 
 	/** Open the WebSocket connection and load initial data from REST. */
 	connect() {
@@ -80,7 +84,7 @@ class IndexerFeed {
 		this.abort = new AbortController();
 		this.reconnectDelay = RECONNECT_DELAY;
 		this.status = 'connecting';
-		this.loadLatest();
+		this.refresh();
 		this.openWS();
 		this.startStatsRefresh();
 	}
@@ -113,6 +117,7 @@ class IndexerFeed {
 				this.reconnectDelay = RECONNECT_DELAY;
 				this.stopPolling();
 				this.startStatsRefresh(); // Restart stats if stopped during outage.
+				if (this.resyncPending) this.refresh();
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
@@ -125,7 +130,9 @@ class IndexerFeed {
 				if (typeof parsed !== 'object' || parsed === null) return;
 				const msg = parsed as Partial<UserOperation> & { type?: string };
 				if (msg.type === 'resync') {
-					this.resync();
+					// The server dropped operations it could not deliver in time.
+					this.resyncPending = true;
+					this.refresh();
 				} else if (typeof msg.userOpHash === 'string') {
 					this.addOperation(msg as UserOperation);
 				}
@@ -184,6 +191,8 @@ class IndexerFeed {
 
 	private async poll() {
 		const signal = this.abort?.signal;
+		const seq = ++this.pageSeq;
+		const shown = new Set(this.operations.map((o) => o.userOpHash));
 		try {
 			const apiUrl = indexerUrl() + '/api/operations';
 			const res = await fetch(`${apiUrl}?limit=20`, { signal });
@@ -194,9 +203,7 @@ class IndexerFeed {
 			this.pollFailures = 0;
 			this.startStatsRefresh(); // REST is alive — restart stats if stopped.
 			const body: { data: UserOperation[] } = await res.json();
-			for (const op of body.data) {
-				this.addOperation(op);
-			}
+			if (seq === this.pageSeq) this.applyLatest(body.data, shown);
 		} catch {
 			// Ignore AbortError from disconnect(); track real failures.
 			// Check the captured signal, not this.abort, to avoid races with
@@ -230,34 +237,41 @@ class IndexerFeed {
 		}
 	}
 
-	/** Initial page load. On failure the WebSocket or polling fills the feed. */
-	private async loadLatest() {
-		for (const op of (await this.fetchLatest()) ?? []) {
-			this.addOperation(op);
+	/**
+	 * Load the newest page on connect, on a resync message, and on reconnect
+	 * while a resync is pending. If REST fails during a resync, closing the
+	 * socket hands recovery to the polling and reconnect path.
+	 */
+	private async refresh() {
+		const seq = ++this.pageSeq;
+		const shown = new Set(this.operations.map((o) => o.userOpHash));
+		const ws = this.ws;
+		const page = await this.fetchLatest();
+		if (seq !== this.pageSeq) return;
+		if (page === null) {
+			if (this.resyncPending && ws !== null && ws === this.ws) ws.close();
+			return;
 		}
+		this.applyLatest(page, shown);
 	}
 
 	/**
-	 * The server dropped messages it could not deliver. When the fresh page
-	 * shares no row with the feed, the old rows would sit behind a hole, so
-	 * they are replaced. When REST fails too, closing the socket hands
-	 * recovery to the polling and reconnect path, which keeps retrying.
+	 * Merge a page of the newest operations. While a resync is pending, the
+	 * feed may hold rows from before a hole: if the page shares no row with
+	 * what was shown when it was requested, those rows are replaced, keeping
+	 * live rows that arrived meanwhile.
 	 */
-	private async resync() {
-		const ws = this.ws;
-		const shown = new Set(this.operations.map((o) => o.userOpHash));
-		const page = await this.fetchLatest();
-		if (page === null) {
-			if (ws !== null && ws === this.ws) ws.close();
-			return;
-		}
-		if (page.length > 0 && !page.some((o) => shown.has(o.userOpHash))) {
-			const arrivedDuringFetch = this.operations.filter((o) => !shown.has(o.userOpHash));
-			this.operations = [];
-			this.seenHashes = new Set();
-			for (const op of arrivedDuringFetch) {
-				this.addOperation(op);
+	private applyLatest(page: UserOperation[], shown: Set<string>) {
+		if (this.resyncPending && page.length > 0) {
+			if (!page.some((o) => shown.has(o.userOpHash))) {
+				const arrived = this.operations.filter((o) => !shown.has(o.userOpHash));
+				this.operations = [];
+				this.seenHashes = new Set();
+				for (const op of arrived) {
+					this.addOperation(op);
+				}
 			}
+			this.resyncPending = false;
 		}
 		for (const op of page) {
 			this.addOperation(op);
