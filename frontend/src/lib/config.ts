@@ -15,14 +15,14 @@ import { isAddress } from 'viem';
 
 import { addresses as generatedAddresses } from './contracts/addresses';
 
-function resolveAddress(envName: string, fallback: string): `0x${string}` {
+function resolveAddress(envName: keyof typeof env, fallback: string): `0x${string}` {
 	const raw = env[envName] ?? fallback;
 	if (!raw) throw new Error(`${envName} is not set and no fallback is available`);
 	if (!isAddress(raw)) throw new Error(`${envName} is not a valid address: ${raw}`);
 	return raw;
 }
 
-function requireString(name: string): string {
+function requireString(name: keyof typeof env): string {
 	const val = env[name];
 	if (!val) throw new Error(`${name} is not set`);
 	return val;
