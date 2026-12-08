@@ -13,13 +13,18 @@ import (
 )
 
 const (
-	// clientSendBuffer is sized to absorb catch-up bursts (e.g. 50-100 ops
-	// after brief downtime) without dropping healthy clients. Backfill
-	// volumes can far exceed any reasonable buffer; clients needing
-	// historical data should use the REST API.
-	clientSendBuffer = 128
-	writeTimeout     = 5 * time.Second
+	// maxPending bounds the messages queued for one client. A burst that
+	// would exceed it is replaced by a single resync message, because a
+	// client that far behind is better served by refetching through REST.
+	maxPending = 1024
+	// writeTimeout is what marks a client as slow: a healthy client drains
+	// any queue, while a stalled one stops accepting writes.
+	writeTimeout = 5 * time.Second
 )
+
+// resyncMessage tells a client it missed operations and should refetch the
+// latest page through REST.
+var resyncMessage = []byte(`{"type":"resync"}`)
 
 // Hub manages WebSocket clients and broadcasts new operations to them.
 type Hub struct {
@@ -28,9 +33,45 @@ type Hub struct {
 	closed  bool
 }
 
+// wsClient is owned by its ServeWS goroutine, which alone touches conn.
+// Broadcast only appends to pending, so it never waits on a slow socket.
 type wsClient struct {
-	send chan []byte
 	conn *websocket.Conn
+
+	mu      sync.Mutex
+	pending [][]byte
+	wake    chan struct{} // capacity 1: "pending is non-empty"
+	done    chan struct{} // closed when the hub removes the client
+}
+
+func newWSClient(conn *websocket.Conn) *wsClient {
+	return &wsClient{
+		conn: conn,
+		wake: make(chan struct{}, 1),
+		done: make(chan struct{}),
+	}
+}
+
+func (c *wsClient) enqueue(msgs [][]byte) {
+	c.mu.Lock()
+	if len(c.pending)+len(msgs) > maxPending {
+		c.pending = append(c.pending[:0], resyncMessage)
+	} else {
+		c.pending = append(c.pending, msgs...)
+	}
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *wsClient) takePending() [][]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	batch := c.pending
+	c.pending = nil
+	return batch
 }
 
 // NewHub creates a Hub ready to accept WebSocket connections.
@@ -38,8 +79,8 @@ func NewHub() *Hub {
 	return &Hub{clients: make(map[*wsClient]struct{})}
 }
 
-// Broadcast converts each operation to JSON and sends it to every connected
-// client. Slow consumers whose buffer is full are dropped immediately.
+// Broadcast converts each operation to JSON and queues it for every
+// connected client. It never blocks on a client's connection.
 func (h *Hub) Broadcast(ops []db.UserOperation) {
 	if len(ops) == 0 {
 		return
@@ -65,31 +106,15 @@ func (h *Hub) Broadcast(ops []db.UserOperation) {
 		return
 	}
 
-	var slow []*wsClient
-
 	h.mu.Lock()
-clients:
+	clients := make([]*wsClient, 0, len(h.clients))
 	for c := range h.clients {
-		for _, msg := range messages {
-			select {
-			case c.send <- msg:
-			default:
-				// removeClientLocked closes c.send; skip the rest of
-				// the batch so we never send on the closed channel.
-				h.removeClientLocked(c)
-				slow = append(slow, c)
-				continue clients
-			}
-		}
+		clients = append(clients, c)
 	}
 	h.mu.Unlock()
 
-	// Force-close slow clients outside the lock so CloseNow never
-	// stalls other goroutines waiting on h.mu.
-	for _, c := range slow {
-		if c.conn != nil {
-			c.conn.CloseNow()
-		}
+	for _, c := range clients {
+		c.enqueue(messages)
 	}
 }
 
@@ -107,10 +132,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &wsClient{
-		send: make(chan []byte, clientSendBuffer),
-		conn: conn,
-	}
+	client := newWSClient(conn)
 
 	h.mu.Lock()
 	if h.closed {
@@ -139,15 +161,16 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case msg, ok := <-client.send:
-			if !ok {
-				// Channel closed by Shutdown or Broadcast (slow client).
-				return
-			}
+		case <-client.done:
+			return
+		case <-client.wake:
+		}
+		for _, msg := range client.takePending() {
 			writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 			err := conn.Write(writeCtx, websocket.MessageText, msg)
 			cancel()
 			if err != nil {
+				slog.Info("websocket write failed", "remote", r.RemoteAddr, "error", err)
 				return
 			}
 		}
@@ -172,14 +195,12 @@ func (h *Hub) Shutdown() {
 	}
 }
 
-// removeClientLocked removes a client from the map and closes its send
-// channel. The caller is responsible for closing the underlying WebSocket
-// connection (gracefully via Close or forcefully via CloseNow).
-// Caller must hold h.mu.
+// removeClientLocked removes a client from the map and signals its ServeWS
+// goroutine to stop. Caller must hold h.mu.
 func (h *Hub) removeClientLocked(c *wsClient) {
 	if _, ok := h.clients[c]; !ok {
 		return
 	}
 	delete(h.clients, c)
-	close(c.send)
+	close(c.done)
 }

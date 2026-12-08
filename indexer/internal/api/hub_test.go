@@ -56,128 +56,30 @@ func TestBroadcastEmptyOps(t *testing.T) {
 	hub.Broadcast([]db.UserOperation{})
 }
 
-func TestBroadcastDelivered(t *testing.T) {
-	t.Parallel()
-
-	hub := NewHub()
-	client := &wsClient{send: make(chan []byte, clientSendBuffer)}
-	hub.mu.Lock()
-	hub.clients[client] = struct{}{}
-	hub.mu.Unlock()
-
-	hub.Broadcast([]db.UserOperation{testOp()})
-
-	select {
-	case msg := <-client.send:
-		var resp operationResponse
-		if err := json.Unmarshal(msg, &resp); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if resp.Sender != "0x"+testAddr {
-			t.Fatalf("sender = %q, want 0x%s", resp.Sender, testAddr)
-		}
-		if resp.Nonce != "42" {
-			t.Fatalf("nonce = %q, want 42", resp.Nonce)
-		}
-	default:
-		t.Fatal("expected message on client send channel")
-	}
-}
-
-func TestBroadcastDropsSlowClient(t *testing.T) {
-	t.Parallel()
-
-	hub := NewHub()
-	slow := &wsClient{send: make(chan []byte)} // unbuffered = always full
-	hub.mu.Lock()
-	hub.clients[slow] = struct{}{}
-	hub.mu.Unlock()
-
-	hub.Broadcast([]db.UserOperation{testOp()})
-
-	hub.mu.Lock()
-	_, exists := hub.clients[slow]
-	hub.mu.Unlock()
-
-	if exists {
-		t.Fatal("expected slow client to be removed")
-	}
-}
-
-func TestBroadcastMultipleMessagesDropsSlowClientOnce(t *testing.T) {
-	t.Parallel()
-
-	hub := NewHub()
-	slow := &wsClient{send: make(chan []byte)} // unbuffered = always full
-	healthy := &wsClient{send: make(chan []byte, clientSendBuffer)}
-	hub.mu.Lock()
-	hub.clients[slow] = struct{}{}
-	hub.clients[healthy] = struct{}{}
-	hub.mu.Unlock()
-
-	ops := make([]db.UserOperation, 5)
-	for i := range ops {
-		ops[i] = testOp()
-		ops[i].Nonce = strconv.Itoa(i)
-	}
-
-	// Before the labeled-continue fix this panicked: the slow client's
-	// first failed send closed its channel, and the next message in the
-	// batch was sent on the closed channel.
-	hub.Broadcast(ops)
-
-	hub.mu.Lock()
-	_, exists := hub.clients[slow]
-	hub.mu.Unlock()
-	if exists {
-		t.Fatal("expected slow client to be removed")
-	}
-
-	// Slow client's send channel must be closed; nothing was ever
-	// delivered on it, so a receive returns immediately with ok=false.
-	if _, ok := <-slow.send; ok {
-		t.Fatal("expected slow client send channel to be closed")
-	}
-
-	// Healthy client must receive all messages in order.
-	for i := range ops {
-		select {
-		case msg := <-healthy.send:
-			var resp operationResponse
-			if err := json.Unmarshal(msg, &resp); err != nil {
-				t.Fatalf("unmarshal: %v", err)
-			}
-			if want := strconv.Itoa(i); resp.Nonce != want {
-				t.Fatalf("nonce = %q, want %q", resp.Nonce, want)
-			}
-		default:
-			t.Fatalf("expected message %d on healthy client send channel", i)
-		}
-	}
-	select {
-	case msg := <-healthy.send:
-		t.Fatalf("unexpected extra message: %s", msg)
-	default:
-	}
-}
-
 func TestShutdownClosesClients(t *testing.T) {
 	t.Parallel()
 
 	hub := NewHub()
-	c := &wsClient{send: make(chan []byte, clientSendBuffer)}
-	hub.mu.Lock()
-	hub.clients[c] = struct{}{}
-	hub.mu.Unlock()
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):]+"/ws", nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow()
+	waitForClients(t, hub, 1, 2*time.Second)
 
 	hub.Shutdown()
 
-	// send channel should be closed.
-	_, ok := <-c.send
-	if ok {
-		t.Fatal("expected send channel to be closed")
+	readCtx, readCancel := context.WithTimeout(ctx, time.Second)
+	defer readCancel()
+	if _, _, err := conn.Read(readCtx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read after Shutdown = %v, want the connection closed", err)
 	}
-
 	hub.mu.Lock()
 	count := len(hub.clients)
 	hub.mu.Unlock()
@@ -265,6 +167,12 @@ func TestServeWSEndToEnd(t *testing.T) {
 	}
 	if resp.BlockNumber != 100 {
 		t.Fatalf("blockNumber = %d, want 100", resp.BlockNumber)
+	}
+	if resp.Sender != "0x"+testAddr {
+		t.Fatalf("sender = %q, want 0x%s", resp.Sender, testAddr)
+	}
+	if resp.Nonce != "42" {
+		t.Fatalf("nonce = %q, want 42", resp.Nonce)
 	}
 }
 
@@ -498,5 +406,54 @@ func TestBroadcastNotBlockedByStalledClient(t *testing.T) {
 			t.Fatalf("clients = %d after %v, want %d (stalled client dropped)", n, writeTimeout+3*time.Second, healthyClients)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A burst bigger than the per-client queue is replaced by one resync
+// message; the client stays connected and keeps receiving later batches.
+func TestServeWSResyncsWhenBurstExceedsQueue(t *testing.T) {
+	t.Parallel()
+
+	hub := NewHub()
+	defer hub.Shutdown()
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):]+"/ws", nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow()
+	waitForClients(t, hub, 1, 2*time.Second)
+
+	burst := make([]db.UserOperation, maxPending+1)
+	for i := range burst {
+		burst[i] = testOp()
+	}
+	hub.Broadcast(burst)
+	after := testOp()
+	after.Nonce = "after"
+	hub.Broadcast([]db.UserOperation{after})
+
+	_, msg, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read resync: %v", err)
+	}
+	if string(msg) != `{"type":"resync"}` {
+		t.Fatalf("first message = %s, want the resync message", msg)
+	}
+	_, msg, err = conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read after resync: %v", err)
+	}
+	var resp operationResponse
+	if err := json.Unmarshal(msg, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Nonce != "after" {
+		t.Fatalf("message after resync has nonce %q, want %q", resp.Nonce, "after")
 	}
 }
