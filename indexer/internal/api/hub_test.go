@@ -318,8 +318,9 @@ func TestBroadcastNotBlockedByStalledClient(t *testing.T) {
 	defer stalled.CloseNow()
 	waitForClients(t, hub, 1, 2*time.Second)
 
-	// Enough healthy clients that the stalled client's own goroutine starts
-	// closing it while Broadcast is still walking the client list.
+	// Twenty healthy clients reproduce the old failure: Broadcast was still
+	// walking the client list when the stalled client's goroutine began
+	// closing it, so Broadcast's CloseNow waited out the write timeout.
 	const healthyClients, batches, perBatch = 20, 40, 100
 	received := make(chan error, healthyClients)
 	progress := make([]atomic.Int64, healthyClients)
