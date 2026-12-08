@@ -21,7 +21,7 @@ type Service struct {
 	pool                         *pgxpool.Pool
 	rpc                          *rpcClient
 	entryPoint                   string
-	blockTimestampCache          map[uint64]int64
+	blockTimestampCache          map[string]cachedBlockTimestamp
 	cacheMu                      sync.RWMutex
 	newHeadSubscriptionFactory   func(context.Context, string) (headSubscription, error)
 	subscriptionReconnectBackoff time.Duration
@@ -30,6 +30,13 @@ type Service struct {
 	// OnOperationsIndexed is called after new operations are persisted.
 	// It is safe to leave nil.
 	OnOperationsIndexed func([]db.UserOperation)
+}
+
+// cachedBlockTimestamp is keyed by block hash, so a reorged block at the same
+// height never serves the orphan's timestamp. The number orders eviction.
+type cachedBlockTimestamp struct {
+	number    uint64
+	timestamp int64
 }
 
 const blockTimestampCacheMaxEntries = 4096
@@ -106,7 +113,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Service, error) {
 			RequestTimeout: cfg.RequestTimeout,
 		}),
 		entryPoint:                   normalizedEntryPoint,
-		blockTimestampCache:          make(map[uint64]int64),
+		blockTimestampCache:          make(map[string]cachedBlockTimestamp),
 		newHeadSubscriptionFactory:   newWebSocketHeadSubscription,
 		subscriptionReconnectBackoff: defaultSubscriptionBackoff,
 	}, nil
@@ -590,7 +597,7 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 	allActive = append(allActive, activeRevertLogs...)
 
 	txMetaByHash := make(map[string]map[string][]operationMeta)
-	blockTimestamps := make(map[uint64]int64)
+	blockTimestamps := make(map[string]int64)
 	if len(allActive) > 0 {
 		if s.cfg.EnableTxEnrichment {
 			// Only UserOp logs need tx metadata enrichment (target / calldata).
@@ -621,9 +628,9 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 			)
 		}
 
-		blockTimestamp, ok := blockTimestamps[event.BlockNumber]
+		blockTimestamp, ok := blockTimestamps[strings.ToLower(log.BlockHash)]
 		if !ok {
-			return fmt.Errorf("missing timestamp for block %d", event.BlockNumber)
+			return fmt.Errorf("missing timestamp for block %d (%s)", event.BlockNumber, log.BlockHash)
 		}
 
 		meta := popOperationMeta(txMetaByHash, event.TxHashHex, event.Sender, event.Nonce)
@@ -662,9 +669,9 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 			)
 		}
 
-		blockTimestamp, ok := blockTimestamps[event.BlockNumber]
+		blockTimestamp, ok := blockTimestamps[strings.ToLower(log.BlockHash)]
 		if !ok {
-			return fmt.Errorf("missing timestamp for block %d", event.BlockNumber)
+			return fmt.Errorf("missing timestamp for block %d (%s)", event.BlockNumber, log.BlockHash)
 		}
 
 		blockNumberInt64, err := toInt64(event.BlockNumber)
@@ -696,9 +703,9 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 			)
 		}
 
-		blockTimestamp, ok := blockTimestamps[event.BlockNumber]
+		blockTimestamp, ok := blockTimestamps[strings.ToLower(log.BlockHash)]
 		if !ok {
-			return fmt.Errorf("missing timestamp for block %d", event.BlockNumber)
+			return fmt.Errorf("missing timestamp for block %d (%s)", event.BlockNumber, log.BlockHash)
 		}
 
 		blockNumberInt64, err := toInt64(event.BlockNumber)
@@ -877,33 +884,39 @@ enqueue:
 	return result, nil
 }
 
-func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[uint64]int64, error) {
-	result := make(map[uint64]int64)
-	uniqueBlocks := make(map[uint64]struct{})
+// loadBlockTimestamps returns the timestamp of each log's block, keyed by
+// lower-case block hash.
+func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[string]int64, error) {
+	result := make(map[string]int64)
+	uniqueBlocks := make(map[string]uint64)
 	for i := range logs {
 		log := logs[i]
+		if log.BlockHash == "" {
+			return nil, fmt.Errorf("log in tx %s at block %s has no blockHash", log.TransactionHash, log.BlockNumber)
+		}
 		blockNumber, err := parseHexUint64(log.BlockNumber)
 		if err != nil {
 			return nil, fmt.Errorf("parse block number %q: %w", log.BlockNumber, err)
 		}
-		uniqueBlocks[blockNumber] = struct{}{}
+		uniqueBlocks[strings.ToLower(log.BlockHash)] = blockNumber
 	}
 
-	missingBlocks := make([]uint64, 0, len(uniqueBlocks))
-	for blockNumber := range uniqueBlocks {
-		if timestamp, ok := s.getCachedBlockTimestamp(blockNumber); ok {
-			result[blockNumber] = timestamp
+	type blockJob struct {
+		hash   string
+		number uint64
+	}
+
+	missingBlocks := make([]blockJob, 0, len(uniqueBlocks))
+	for hash, number := range uniqueBlocks {
+		if timestamp, ok := s.getCachedBlockTimestamp(hash); ok {
+			result[hash] = timestamp
 			continue
 		}
-		missingBlocks = append(missingBlocks, blockNumber)
+		missingBlocks = append(missingBlocks, blockJob{hash: hash, number: number})
 	}
 
 	if len(missingBlocks) == 0 {
 		return result, nil
-	}
-
-	type blockJob struct {
-		blockNumber uint64
 	}
 
 	workerCount := s.cfg.RPCConcurrency
@@ -918,7 +931,7 @@ func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[u
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	fetched := make(map[uint64]int64, len(missingBlocks))
+	fetched := make(map[string]cachedBlockTimestamp, len(missingBlocks))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
@@ -940,25 +953,25 @@ func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[u
 				return
 			}
 
-			block, err := s.rpc.getBlockByNumber(workerCtx, job.blockNumber)
+			block, err := s.rpc.getBlockByHash(workerCtx, job.hash)
 			if err != nil {
-				setErr(fmt.Errorf("load block %d: %w", job.blockNumber, err))
+				setErr(fmt.Errorf("load block %d (%s): %w", job.number, job.hash, err))
 				return
 			}
 
 			timestampUint, err := parseHexUint64(block.Timestamp)
 			if err != nil {
-				setErr(fmt.Errorf("parse block %d timestamp %q: %w", job.blockNumber, block.Timestamp, err))
+				setErr(fmt.Errorf("parse block %d timestamp %q: %w", job.number, block.Timestamp, err))
 				return
 			}
 			timestampInt64, err := toInt64(timestampUint)
 			if err != nil {
-				setErr(fmt.Errorf("convert block %d timestamp %d: %w", job.blockNumber, timestampUint, err))
+				setErr(fmt.Errorf("convert block %d timestamp %d: %w", job.number, timestampUint, err))
 				return
 			}
 
 			mu.Lock()
-			fetched[job.blockNumber] = timestampInt64
+			fetched[job.hash] = cachedBlockTimestamp{number: job.number, timestamp: timestampInt64}
 			mu.Unlock()
 		}
 	}
@@ -973,7 +986,7 @@ enqueue:
 		select {
 		case <-workerCtx.Done():
 			break enqueue
-		case jobs <- blockJob{blockNumber: missingBlocks[i]}:
+		case jobs <- missingBlocks[i]:
 		}
 	}
 	close(jobs)
@@ -984,44 +997,44 @@ enqueue:
 	}
 
 	s.storeBlockTimestamps(fetched)
-	for blockNumber, timestamp := range fetched {
-		result[blockNumber] = timestamp
+	for hash, block := range fetched {
+		result[hash] = block.timestamp
 	}
 
 	return result, nil
 }
 
-func (s *Service) getCachedBlockTimestamp(blockNumber uint64) (int64, bool) {
+func (s *Service) getCachedBlockTimestamp(hash string) (int64, bool) {
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 
-	timestamp, ok := s.blockTimestampCache[blockNumber]
-	return timestamp, ok
+	block, ok := s.blockTimestampCache[hash]
+	return block.timestamp, ok
 }
 
-func (s *Service) storeBlockTimestamps(values map[uint64]int64) {
+func (s *Service) storeBlockTimestamps(values map[string]cachedBlockTimestamp) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 
-	for blockNumber, timestamp := range values {
-		s.blockTimestampCache[blockNumber] = timestamp
+	for hash, block := range values {
+		s.blockTimestampCache[hash] = block
 	}
 
 	if len(s.blockTimestampCache) <= blockTimestampCacheMaxEntries {
 		return
 	}
 
-	keys := make([]uint64, 0, len(s.blockTimestampCache))
-	for blockNumber := range s.blockTimestampCache {
-		keys = append(keys, blockNumber)
+	hashes := make([]string, 0, len(s.blockTimestampCache))
+	for hash := range s.blockTimestampCache {
+		hashes = append(hashes, hash)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		return keys[i] < keys[j]
+	sort.Slice(hashes, func(i, j int) bool {
+		return s.blockTimestampCache[hashes[i]].number < s.blockTimestampCache[hashes[j]].number
 	})
 
 	toRemove := len(s.blockTimestampCache) - blockTimestampCacheMaxEntries
 	for i := 0; i < toRemove; i++ {
-		delete(s.blockTimestampCache, keys[i])
+		delete(s.blockTimestampCache, hashes[i])
 	}
 }
 
