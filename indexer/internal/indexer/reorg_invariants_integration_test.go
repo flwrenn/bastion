@@ -424,3 +424,46 @@ func TestReorgBetweenLogsAndBlockFetchCommitsNothingIntegration(t *testing.T) {
 		})
 	}
 }
+
+// A commit can span several eth_getLogs chunks. When the chain reorgs between
+// two of them, the logs come from two forks, and an operation the fork moved
+// can show up twice: once in an orphan block whose hash is cached, once in its
+// new block. Nothing from that mix may be committed.
+func TestReorgBetweenLogChunksMovingOperationIntegration(t *testing.T) {
+	pool := reorgTestPool(t)
+	ctx := context.Background()
+	chain := newFakeChain(t)
+	chain.mineEmpty(99)
+	chain.appendBlock([]fakeTx{{hash: "tx-a", ops: []fakeOp{{hash: "op-a", success: true}}}})
+	chain.mineEmpty(2)
+
+	cfg := chainServiceConfig{start: 99, batch: 1, window: 3}
+	service := newChainService(t, chain.serve(), pool, cfg)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+
+	// The next pass rescans [99, 103] as one commit, in one-block chunks.
+	// Right after the chunk for block 100, op-a moves to block 103.
+	chain.mineEmpty(20)
+	chunks := 0
+	chain.mu.Lock()
+	chain.afterGetLogs = func() {
+		chunks++
+		if chunks == 2 {
+			chain.reorg(99, [][]fakeTx{nil, nil, nil, {{hash: "tx-a2", ops: []fakeOp{{hash: "op-a", success: true}}}}})
+			chain.mineEmpty(19)
+		}
+	}
+	chain.mu.Unlock()
+	_ = service.indexOnce(ctx)
+	chain.mu.Lock()
+	chain.afterGetLogs = nil
+	chain.mu.Unlock()
+
+	chain.mineEmpty(1)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("pass after the reorg: %v", err)
+	}
+	assertMatchesChain(t, pool, chain, cfg.start)
+}
