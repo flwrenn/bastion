@@ -993,9 +993,16 @@ func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[s
 				return
 			}
 
-			block, err := s.rpc.getBlockByHash(workerCtx, job.hash)
+			// Fetching by number confirms the logged block is still
+			// canonical: a reorg after eth_getLogs fails the pass instead of
+			// committing an orphan's events.
+			block, err := s.rpc.getBlockByNumber(workerCtx, job.number)
 			if err != nil {
 				setErr(fmt.Errorf("load block %d (%s): %w", job.number, job.hash, err))
+				return
+			}
+			if !strings.EqualFold(block.Hash, job.hash) {
+				setErr(fmt.Errorf("block %d is now %s, not the logged %s; the chain reorged during the scan", job.number, block.Hash, job.hash))
 				return
 			}
 
