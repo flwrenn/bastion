@@ -707,3 +707,38 @@ func TestToResponseOmitsEmptyEnrichmentFields(t *testing.T) {
 		t.Errorf("revertReason should be omitted when empty; got %s", payload)
 	}
 }
+
+// Offsets above the cap used to be clamped to it, so every deeper page
+// returned the page at 10000 and a pager never reached the oldest rows.
+func TestListOperationsRejectsOffsetAboveMax(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		query      string
+		wantStatus int
+	}{
+		{"?offset=10000", http.StatusOK},
+		{"?offset=10001", http.StatusBadRequest},
+		{"?offset=20000", http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			t.Parallel()
+			mux := newTestMux(&stubStore{listTotal: 10250})
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/operations"+tt.query, nil))
+			if w.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body %s", w.Code, tt.wantStatus, w.Body)
+			}
+			if tt.wantStatus == http.StatusOK {
+				var body listResponse
+				if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+					t.Fatalf("decode body: %v", err)
+				}
+				if body.Offset != 10000 {
+					t.Fatalf("offset = %d, want 10000", body.Offset)
+				}
+			}
+		})
+	}
+}
