@@ -74,8 +74,9 @@ class IndexerFeed {
 	private statsFailures = 0;
 	private reconnectDelay = RECONNECT_DELAY;
 	/**
-	 * Rows shown when the server first asked for a resync; null when no resync
-	 * is pending. Cleared once a fresh REST page has been applied.
+	 * Rows shown when the latest resync arrived; null when no resync is
+	 * pending. A hole may sit after any of them, so the next fresh REST page
+	 * replaces them.
 	 */
 	private resyncBaseline: Set<string> | null = null;
 	/** Bumped by every refresh and disconnect so a superseded page is dropped. */
@@ -88,7 +89,7 @@ class IndexerFeed {
 		this.reconnectDelay = RECONNECT_DELAY;
 		this.status = 'connecting';
 		this.refresh();
-		this.openWS();
+		this.openWS(false);
 		this.startStatsRefresh();
 	}
 
@@ -111,7 +112,8 @@ class IndexerFeed {
 
 	// --- WebSocket ---
 
-	private openWS() {
+	/** `catchUp` refetches the newest page on open, for operations missed while disconnected. */
+	private openWS(catchUp: boolean) {
 		try {
 			const wsUrl = indexerUrl().replace(/^http/, 'ws') + '/ws';
 			const ws = new WebSocket(wsUrl);
@@ -123,7 +125,7 @@ class IndexerFeed {
 				// A pending resync keeps the backoff until a fresh page lands, so a
 				// REST outage does not turn into a reconnect loop.
 				if (this.resyncBaseline === null) this.reconnectDelay = RECONNECT_DELAY;
-				else this.refresh();
+				if (catchUp) this.refresh();
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
@@ -137,7 +139,7 @@ class IndexerFeed {
 				const msg = parsed as Partial<UserOperation> & { type?: string };
 				if (msg.type === 'resync') {
 					// The server dropped operations it could not deliver in time.
-					this.resyncBaseline ??= new Set(this.operations.map((o) => o.userOpHash));
+					this.resyncBaseline = new Set(this.operations.map((o) => o.userOpHash));
 					this.refresh();
 				} else if (typeof msg.userOpHash === 'string') {
 					this.addOperation(msg as UserOperation);
@@ -167,7 +169,7 @@ class IndexerFeed {
 		const delay = this.reconnectDelay;
 		this.reconnectDelay = Math.min(this.reconnectDelay * 2, MAX_RECONNECT_DELAY);
 		this.reconnectTimer = setTimeout(() => {
-			this.openWS();
+			this.openWS(true);
 		}, delay);
 	}
 
@@ -243,9 +245,9 @@ class IndexerFeed {
 	}
 
 	/**
-	 * Load the newest page on connect, on a resync message, and on reconnect
-	 * while a resync is pending. If REST fails during a resync, closing the
-	 * socket hands recovery to the polling and reconnect path.
+	 * Load the newest page on connect, on reconnect, and on a resync message.
+	 * If REST fails during a resync, closing the socket hands recovery to the
+	 * polling and reconnect path.
 	 */
 	private async refresh() {
 		const seq = ++this.pageSeq;
@@ -261,20 +263,25 @@ class IndexerFeed {
 
 	/**
 	 * Merge a page of the newest operations. While a resync is pending, the
-	 * feed may hold rows from before a hole: if the page shares no row with
-	 * the resync baseline, those rows are replaced, keeping live rows that
-	 * arrived after the resync.
+	 * rows shown before the latest resync are replaced by the page, keeping
+	 * live rows that arrived after it and are newer than the page's oldest.
 	 */
 	private applyLatest(page: UserOperation[]) {
 		const baseline = this.resyncBaseline;
 		if (baseline !== null) {
-			if (!page.some((o) => baseline.has(o.userOpHash))) {
-				const arrived = this.operations.filter((o) => !baseline.has(o.userOpHash));
-				this.operations = [];
-				this.seenHashes = new Set();
-				for (const op of arrived) {
-					this.addOperation(op);
-				}
+			// Only rows newer than the page's oldest are provably contiguous with it.
+			const oldest = page.at(-1);
+			const arrived = this.operations.filter(
+				(o) =>
+					!baseline.has(o.userOpHash) &&
+					(oldest === undefined ||
+						o.blockNumber > oldest.blockNumber ||
+						(o.blockNumber === oldest.blockNumber && o.logIndex > oldest.logIndex))
+			);
+			this.operations = [];
+			this.seenHashes = new Set();
+			for (const op of arrived) {
+				this.addOperation(op);
 			}
 			this.resyncBaseline = null;
 			this.reconnectDelay = RECONNECT_DELAY;
