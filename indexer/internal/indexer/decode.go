@@ -167,6 +167,10 @@ func decodeHandleOpsInput(input []byte) ([]operationCall, error) {
 	}
 
 	result := make([]operationCall, 0, arrayLen)
+	// Op offsets may all point at one tuple, which would turn a small input
+	// into one callData copy per op. Honest encodings never overlap, so their
+	// callData always fits in the input.
+	decodedCallData := 0
 	for i := 0; i < arrayLen; i++ {
 		relOffset, err := wordToOffset(ops[i*32 : (i+1)*32])
 		if err != nil {
@@ -179,6 +183,10 @@ func decodeHandleOpsInput(input []byte) ([]operationCall, error) {
 		tuple, err := parsePackedUserOperation(ops[relOffset:])
 		if err != nil {
 			return nil, fmt.Errorf("decode op[%d]: %w", i, err)
+		}
+		decodedCallData += len(tuple.Calldata)
+		if decodedCallData > len(args) {
+			return nil, fmt.Errorf("ops decode to %d bytes of callData from %d bytes of input", decodedCallData, len(args))
 		}
 
 		target, calldata, ok := extractExecuteTargetAndCalldata(tuple.Calldata)
