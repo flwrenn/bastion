@@ -18,9 +18,8 @@ contract SmartAccountFactory {
     ///      public immutable generates an external getter that is part of
     ///      the factory's verified ABI. The deploy script reads it to record
     ///      the implementation address, and the tests read it. Solidity convention for
-    ///      external-facing names is camelCase; this repo uses
-    ///      SCREAMING_SNAKE_CASE only for private and internal immutables
-    ///      (e.g. `_ENTRY_POINT`).
+    ///      external-facing names is camelCase. In `src/`, only private and
+    ///      internal immutables use SCREAMING_SNAKE_CASE (e.g. `_ENTRY_POINT`).
     // forge-lint: disable-next-line(screaming-snake-case-immutable)
     SmartAccount public immutable accountImplementation;
 
