@@ -10,17 +10,17 @@ import {SmartAccount} from "./SmartAccount.sol";
 /// @notice Deploys SmartAccount proxies via CREATE2 for deterministic, counterfactual addresses.
 ///         Follows the eth-infinitism SimpleAccountFactory pattern: each proxy is an ERC-1967
 ///         proxy pointing to a shared SmartAccount implementation deployed in the constructor.
-///         The EntryPoint calls `createAccount` through the UserOperation's `initCode` field
-///         on the first transaction from a new account.
+///         On a new account's first UserOperation, the EntryPoint's SenderCreator calls
+///         `createAccount` with the calldata from the UserOperation's `initCode` field.
 contract SmartAccountFactory {
     /// @notice The shared SmartAccount implementation behind all proxies.
     /// @dev Intentionally lowerCamelCase (not SCREAMING_SNAKE_CASE): this
     ///      public immutable generates an external getter that is part of
-    ///      the factory's ABI, consumed by the frontend, the deploy script,
-    ///      tests, and Etherscan-verified sources. Solidity convention for
-    ///      external-facing names is camelCase; the SCREAMING_SNAKE_CASE
-    ///      rule in AGENTS.md applies to private/internal immutables (e.g.
-    ///      `_ENTRY_POINT`).
+    ///      the factory's verified ABI. The deploy script reads it to record
+    ///      the implementation address, and the tests read it. Solidity convention for
+    ///      external-facing names is camelCase; this repo uses
+    ///      SCREAMING_SNAKE_CASE only for private and internal immutables
+    ///      (e.g. `_ENTRY_POINT`).
     // forge-lint: disable-next-line(screaming-snake-case-immutable)
     SmartAccount public immutable accountImplementation;
 
@@ -37,7 +37,7 @@ contract SmartAccountFactory {
     }
 
     /// @notice Deploy a new SmartAccount proxy, or return the existing one if already deployed.
-    ///         Called by the EntryPoint via `initCode` on the account's first UserOperation,
+    ///         Called by the EntryPoint's SenderCreator via `initCode` on the account's first UserOperation,
     ///         or directly by anyone who wants to pre-deploy an account.
     /// @param owner The EOA that will own the smart account.
     /// @param salt  A user-chosen salt for CREATE2 address derivation.
