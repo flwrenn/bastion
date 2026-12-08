@@ -88,7 +88,8 @@ const upsertUserOperationRevertSQL = `
 // ReplaceEventsFromBlock makes the stored events at and above fromBlock equal
 // the given events and sets the cursor to toBlock, in one transaction. The
 // events must lie in [fromBlock, toBlock]; rows above toBlock are deleted, so
-// no row is ever left above the cursor.
+// no row is ever left above the cursor. toBlock may be fromBlock-1, which only
+// deletes.
 //
 // EntryPoint consumes a nonce per UserOperation, so a user_op_hash is included
 // at most once on a canonical chain. An incoming event whose hash is already
@@ -114,7 +115,7 @@ func ReplaceEventsFromBlock(
 	if pool == nil {
 		return nil, fmt.Errorf("pool is required")
 	}
-	if fromBlock > toBlock {
+	if fromBlock > toBlock && fromBlock-1 != toBlock {
 		return nil, fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
 	}
 
