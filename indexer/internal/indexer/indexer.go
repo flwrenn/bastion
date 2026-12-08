@@ -697,6 +697,19 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		})
 	}
 
+	// EntryPoint consumes the nonce, so a userOpHash appears at most once on a
+	// canonical chain. Seeing it twice means the logs came from two forks: the
+	// chain reorged between two eth_getLogs chunks.
+	blockByOp := make(map[string]int64, len(operations))
+	for i := range operations {
+		key := string(operations[i].UserOpHash)
+		if block, ok := blockByOp[key]; ok {
+			return fmt.Errorf("userOp %x is logged at blocks %d and %d; the chain reorged during the scan",
+				operations[i].UserOpHash, block, operations[i].BlockNumber)
+		}
+		blockByOp[key] = operations[i].BlockNumber
+	}
+
 	deployments := make([]db.AccountDeployment, 0, len(activeDeployLogs))
 	for i := range activeDeployLogs {
 		log := activeDeployLogs[i]
