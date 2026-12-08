@@ -92,6 +92,17 @@ func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T)
 	if len(added) == 1 && added[0].BlockNumber != 102 {
 		t.Errorf("added op-moved at block %d, want 102", added[0].BlockNumber)
 	}
+
+	// A fork can re-execute the same transaction at the same height and
+	// timestamp with a different outcome; clients must hear about it.
+	reexecuted := kept
+	reexecuted.Success = false
+	reexecuted.ActualGasCost = "30000"
+	added, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, movedLater}, nil, nil)
+	if err != nil {
+		t.Fatalf("replace range again: %v", err)
+	}
+	assertOperations(t, "added after re-execution", added, "op-kept")
 }
 
 // A reorg usually re-includes the same UserOperation in a different
