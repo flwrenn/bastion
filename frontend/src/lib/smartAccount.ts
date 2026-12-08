@@ -9,19 +9,11 @@
  * encoding, factory initCode, and UserOp signing against EntryPoint v0.7.
  */
 
-import type {
-	Address,
-	Chain,
-	Client,
-	Hex,
-	LocalAccount,
-	Transport,
-	WalletClient,
-	Account
-} from 'viem';
+import type { Address, Chain, Hex, LocalAccount, Transport, WalletClient, Account } from 'viem';
 import { encodeFunctionData } from 'viem';
 import {
 	type SmartAccount,
+	type SmartAccountImplementation,
 	type UserOperation,
 	entryPoint07Abi,
 	entryPoint07Address,
@@ -40,8 +32,10 @@ const entryPoint = {
 	version: '0.7' as const
 };
 
+type ReadClient = SmartAccountImplementation['client'];
+
 type SharedParams = {
-	client: Client<Transport, Chain | undefined>;
+	client: ReadClient;
 	factoryAddress: Address;
 	ownerAddress: Address;
 	salt: bigint;
@@ -139,7 +133,7 @@ async function buildSmartAccount(params: SharedParams): Promise<SmartAccount> {
 
 export type ToBastionSmartAccountParameters = {
 	/** Public client for on-chain reads and chain ID resolution. */
-	client: Client<Transport, Chain | undefined>;
+	client: ReadClient;
 	/** Owner wallet client — signs UserOps via the connected wallet (e.g. MetaMask). */
 	owner: WalletClient<Transport, Chain | undefined, Account>;
 	/** Deployed SmartAccountFactory address. */
@@ -173,7 +167,7 @@ export async function toBastionSmartAccount(
 
 export type ToSessionKeySmartAccountParameters = {
 	/** Public client for on-chain reads and chain ID resolution. */
-	client: Client<Transport, Chain | undefined>;
+	client: ReadClient;
 	/** Session key local account (signs UserOps with the private key). */
 	sessionKey: LocalAccount;
 	/** Deployed SmartAccountFactory address. */
