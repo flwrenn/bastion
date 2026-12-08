@@ -94,6 +94,10 @@ const upsertUserOperationRevertSQL = `
 // at most once on a canonical chain. An incoming event whose hash is already
 // stored below fromBlock therefore means a reorg deeper than the rescan moved
 // the operation, and every stored row of that operation is replaced.
+//
+// It returns the operations that were not stored before with the same
+// transaction, log index, block, and timestamp: the inclusions this call made
+// canonical.
 func ReplaceEventsFromBlock(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -103,23 +107,23 @@ func ReplaceEventsFromBlock(
 	operations []UserOperation,
 	deployments []AccountDeployment,
 	reverts []UserOperationRevert,
-) error {
+) ([]UserOperation, error) {
 	if stateKey == "" {
-		return fmt.Errorf("state key is required")
+		return nil, fmt.Errorf("state key is required")
 	}
 	if pool == nil {
-		return fmt.Errorf("pool is required")
+		return nil, fmt.Errorf("pool is required")
 	}
 	if fromBlock > toBlock {
-		return fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
+		return nil, fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
 	}
 
 	from, err := toInt64(fromBlock)
 	if err != nil {
-		return fmt.Errorf("convert from block: %w", err)
+		return nil, fmt.Errorf("convert from block: %w", err)
 	}
 	if _, err := toInt64(toBlock); err != nil {
-		return fmt.Errorf("convert to block: %w", err)
+		return nil, fmt.Errorf("convert to block: %w", err)
 	}
 
 	hashes := make([][]byte, 0, len(operations)+len(deployments)+len(reverts))
@@ -135,17 +139,39 @@ func ReplaceEventsFromBlock(
 
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
 
-	for _, table := range []string{"user_operations", "account_deployments", "user_operation_reverts"} {
+	rows, err := tx.Query(ctx, `
+		DELETE FROM user_operations
+		WHERE block_number >= $1 OR user_op_hash = ANY($2)
+		RETURNING user_op_hash, tx_hash, log_index, block_number, block_timestamp
+	`, from, hashes)
+	if err != nil {
+		return nil, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
+	}
+	replaced := make(map[string]struct{})
+	for rows.Next() {
+		var op UserOperation
+		if err := rows.Scan(&op.UserOpHash, &op.TxHash, &op.LogIndex, &op.BlockNumber, &op.BlockTimestamp); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan deleted user_operation: %w", err)
+		}
+		replaced[inclusionKey(op)] = struct{}{}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
+	}
+
+	for _, table := range []string{"account_deployments", "user_operation_reverts"} {
 		if _, err := tx.Exec(ctx,
 			fmt.Sprintf("DELETE FROM %s WHERE block_number >= $1 OR user_op_hash = ANY($2)", table),
 			from,
 			hashes,
 		); err != nil {
-			return fmt.Errorf("delete %s from block %d: %w", table, fromBlock, err)
+			return nil, fmt.Errorf("delete %s from block %d: %w", table, fromBlock, err)
 		}
 	}
 
@@ -175,11 +201,11 @@ func ReplaceEventsFromBlock(
 		for i := range operations {
 			if _, err := results.Exec(); err != nil {
 				_ = results.Close()
-				return fmt.Errorf("insert user_operation at index %d: %w", i, err)
+				return nil, fmt.Errorf("insert user_operation at index %d: %w", i, err)
 			}
 		}
 		if err := results.Close(); err != nil {
-			return fmt.Errorf("close user_operations batch: %w", err)
+			return nil, fmt.Errorf("close user_operations batch: %w", err)
 		}
 	}
 
@@ -203,11 +229,11 @@ func ReplaceEventsFromBlock(
 		for i := range deployments {
 			if _, err := results.Exec(); err != nil {
 				_ = results.Close()
-				return fmt.Errorf("insert account_deployment at index %d: %w", i, err)
+				return nil, fmt.Errorf("insert account_deployment at index %d: %w", i, err)
 			}
 		}
 		if err := results.Close(); err != nil {
-			return fmt.Errorf("close account_deployments batch: %w", err)
+			return nil, fmt.Errorf("close account_deployments batch: %w", err)
 		}
 	}
 
@@ -231,23 +257,33 @@ func ReplaceEventsFromBlock(
 		for i := range reverts {
 			if _, err := results.Exec(); err != nil {
 				_ = results.Close()
-				return fmt.Errorf("insert user_operation_revert at index %d: %w", i, err)
+				return nil, fmt.Errorf("insert user_operation_revert at index %d: %w", i, err)
 			}
 		}
 		if err := results.Close(); err != nil {
-			return fmt.Errorf("close user_operation_reverts batch: %w", err)
+			return nil, fmt.Errorf("close user_operation_reverts batch: %w", err)
 		}
 	}
 
 	if err := setStateTx(ctx, tx, stateKey, strconv.FormatUint(toBlock, 10)); err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
+		return nil, fmt.Errorf("commit tx: %w", err)
 	}
 
-	return nil
+	var added []UserOperation
+	for i := range operations {
+		if _, ok := replaced[inclusionKey(operations[i])]; !ok {
+			added = append(added, operations[i])
+		}
+	}
+	return added, nil
+}
+
+func inclusionKey(op UserOperation) string {
+	return fmt.Sprintf("%x/%x/%d/%d/%d", op.UserOpHash, op.TxHash, op.LogIndex, op.BlockNumber, op.BlockTimestamp)
 }
 
 func toInt64(v uint64) (int64, error) {

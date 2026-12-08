@@ -127,7 +127,7 @@ func TestGetStatsIntegration(t *testing.T) {
 		},
 	}
 
-	err := ReplaceEventsFromBlock(ctx, pool, "test_cursor", 900000, 900001, ops, deployments, nil)
+	_, err := ReplaceEventsFromBlock(ctx, pool, "test_cursor", 900000, 900001, ops, deployments, nil)
 	if err != nil {
 		t.Fatalf("insert test operations: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestListOperationsEnrichmentIntegration(t *testing.T) {
 		LogIndex:       2,
 	}
 
-	if err := ReplaceEventsFromBlock(
+	if _, err := ReplaceEventsFromBlock(
 		ctx, pool, "test_cursor", 900000, 900000,
 		[]UserOperation{op},
 		[]AccountDeployment{dep},
@@ -278,7 +278,7 @@ func TestListOperationsTotalOnEveryPageIntegration(t *testing.T) {
 		testIntOp(senderA, paymaster, true, 101, 0),
 		testIntOp(senderB, paymaster, true, 102, 0),
 	}
-	if err := ReplaceEventsFromBlock(ctx, pool, "test_cursor", 100, 102, ops, nil, nil); err != nil {
+	if _, err := ReplaceEventsFromBlock(ctx, pool, "test_cursor", 100, 102, ops, nil, nil); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
