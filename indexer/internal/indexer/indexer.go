@@ -27,8 +27,9 @@ type Service struct {
 	subscriptionReconnectBackoff time.Duration
 	indexOnceFunc                func(context.Context) error
 
-	// OnOperationsIndexed is called after new operations are persisted.
-	// It is safe to leave nil.
+	// OnOperationsIndexed is called with the operations a commit newly made
+	// canonical. A rescan that finds an operation unchanged does not report
+	// it again; a reorg that moves it does. It is safe to leave nil.
 	OnOperationsIndexed func([]db.UserOperation)
 }
 
@@ -781,7 +782,7 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		}
 	}
 
-	if err := db.ReplaceEventsFromBlock(
+	added, err := db.ReplaceEventsFromBlock(
 		ctx,
 		s.pool,
 		s.cfg.StateKey,
@@ -790,7 +791,8 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		operations,
 		deployments,
 		reverts,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("persist range [%d,%d]: %w", fromBlock, toBlock, err)
 	}
 
@@ -799,12 +801,13 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		"from", fromBlock,
 		"to", toBlock,
 		"user_ops", len(operations),
+		"new_user_ops", len(added),
 		"deployments", len(deployments),
 		"reverts", len(reverts),
 	)
 
-	if len(operations) > 0 && s.OnOperationsIndexed != nil {
-		s.OnOperationsIndexed(operations)
+	if len(added) > 0 && s.OnOperationsIndexed != nil {
+		s.OnOperationsIndexed(added)
 	}
 
 	return nil
