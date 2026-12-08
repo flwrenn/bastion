@@ -391,21 +391,44 @@ func TestBroadcastNotBlockedByStalledClient(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
 
-	// The stalled client stops accepting writes, so it is dropped once a
-	// write times out, while every healthy client stays connected.
-	deadline := time.Now().Add(writeTimeout + 3*time.Second)
+// A client that stops reading is dropped once a write to it times out.
+// Linux autotunes socket buffers to several MB, so the test keeps sending
+// large messages until the stalled socket is full instead of a fixed amount.
+func TestStalledClientDroppedAfterWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	hub := NewHub()
+	defer hub.Shutdown()
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	stalled := dialStalled(ctx, t, "ws"+srv.URL[len("http"):]+"/ws")
+	defer stalled.CloseNow()
+	waitForClients(t, hub, 1, 2*time.Second)
+
+	ops := make([]db.UserOperation, 100)
+	for i := range ops {
+		ops[i] = testOp()
+		ops[i].Calldata = make([]byte, 8<<10)
+	}
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		hub.mu.Lock()
 		n := len(hub.clients)
 		hub.mu.Unlock()
-		if n == healthyClients {
-			break
+		if n == 0 {
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("clients = %d after %v, want %d (stalled client dropped)", n, writeTimeout+3*time.Second, healthyClients)
+			t.Fatal("stalled client still connected after 30s of broadcasts")
 		}
-		time.Sleep(20 * time.Millisecond)
+		hub.Broadcast(ops)
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
