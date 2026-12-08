@@ -1,3 +1,5 @@
+//go:build hubload
+
 package api
 
 import (
@@ -20,17 +22,15 @@ import (
 	"github.com/flwrenn/bastion/indexer/internal/db"
 )
 
-// TestHubLoad is a load harness, not a regression test. It runs only with
-// HUB_LOAD=1 and prints one table row per scenario:
+// TestHubLoad is a load harness, not a regression test. The hubload build
+// tag keeps it out of the normal suite, where CI rejects skipped tests. It
+// prints one table row per scenario:
 //
-//	HUB_LOAD=1 go test -race -count=1 -run TestHubLoad -v ./internal/api/
+//	go test -tags hubload -race -count=1 -run TestHubLoad -v ./internal/api/
 //
 // HUB_LOAD_CLIENTS and HUB_LOAD_BURSTS override the default matrix with
 // comma-separated lists.
 func TestHubLoad(t *testing.T) {
-	if os.Getenv("HUB_LOAD") != "1" {
-		t.Skip("set HUB_LOAD=1 to run the hub load harness")
-	}
 	clientCounts := envInts(t, "HUB_LOAD_CLIENTS", []int{1, 10, 100})
 	bursts := envInts(t, "HUB_LOAD_BURSTS", []int{1, 130, 1000, 10000})
 
