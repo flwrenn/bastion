@@ -115,6 +115,20 @@ func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T)
 		}
 		assertOperations(t, "added after reverting with "+reason, added, "op-kept")
 	}
+
+	// A rescan with transaction enrichment turned on fills in the target and
+	// calldata, which clients display.
+	enriched := movedLater
+	enriched.Target = make([]byte, 20)
+	enriched.Target[19] = 0xaa
+	enriched.Calldata = []byte{0xa9, 0x05, 0x9c, 0xbb}
+	failed := rangeRevert(reexecuted)
+	failed.RevertReason = []byte("balance=7")
+	added, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, enriched}, nil, []UserOperationRevert{failed})
+	if err != nil {
+		t.Fatalf("replace range with enrichment: %v", err)
+	}
+	assertOperations(t, "added after enrichment", added, "op-moved")
 }
 
 // A reorg usually re-includes the same UserOperation in a different
