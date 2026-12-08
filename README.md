@@ -47,7 +47,7 @@ Skip this step only if the submodules are already populated and `frontend/node_m
 cp .env.example .env
 ```
 
-Fill in the values below. The indexer and the Makefile's `forge-deploy` and `forge-deploy-dry` targets read this file. Make reads it as Make syntax, so do not quote the values. As with the indexer, a value in this file wins over the same variable exported in your shell; to override one for a single run, pass it to Make: `make forge-deploy ETHERSCAN_API_KEY=...`.
+Fill in the values below. The indexer and the Makefile's `forge-deploy` and `forge-deploy-dry` targets read this file. Make reads it as Make syntax, so do not quote values, add inline `#` comments, or use `$`. As with the indexer, a value in this file wins over the same variable exported in your shell; to override one for a single run, pass it to Make: `make forge-deploy ETHERSCAN_API_KEY=...`.
 
 - `SEPOLIA_RPC_URL` — Alchemy/Infura/QuickNode Sepolia HTTPS endpoint
 - `ETHERSCAN_API_KEY` — only required if you plan to redeploy with `make forge-deploy`
@@ -101,7 +101,7 @@ bastion/
 ## Prerequisites
 
 - [Foundry](https://getfoundry.sh/) (forge, cast, anvil)
-- [Node.js](https://nodejs.org/) 20.19+ or 22.12+ (Vite 7's range; CI uses 24) and [pnpm](https://pnpm.io/) 9.15 or later. `pnpm install --frozen-lockfile` is tested with pnpm 9.15, 10, 11 and 12. CI uses 9.15.2.
+- [Node.js](https://nodejs.org/) 22.13 or later (CI uses 24) and [pnpm](https://pnpm.io/) 9.15 or later. `pnpm install --frozen-lockfile` is tested with pnpm 9.15, 10, 11 and 12. CI uses 9.15.2.
 - [Go](https://go.dev/) 1.25+
 - [Docker](https://docs.docker.com/get-docker/) + Compose v2 — required for `make db-up`; alternatively, use a host-level [PostgreSQL](https://www.postgresql.org/) 15+ and set `DATABASE_URL` yourself
 - [`jq`](https://jqlang.org/) — used by `make export-abis` and `make export-addresses` to parse Forge JSON, so `make build` and `make dev` need it. Install with `brew install jq` (macOS) or `apt install jq` (Debian/Ubuntu). The scripts fail fast with an install hint if it is missing.
