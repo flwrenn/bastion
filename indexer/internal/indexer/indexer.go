@@ -1007,9 +1007,9 @@ func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[s
 				return
 			}
 
-			// Fetching by number confirms the logged block is still
-			// canonical: a reorg after eth_getLogs fails the pass instead of
-			// committing an orphan's events.
+			// Fetching by number checks the logged block against the
+			// canonical one: a block replaced after eth_getLogs and before
+			// this fetch fails the pass instead of committing an orphan.
 			block, err := s.rpc.getBlockByNumber(workerCtx, job.number)
 			if err != nil {
 				setErr(fmt.Errorf("load block %d (%s): %w", job.number, job.hash, err))
