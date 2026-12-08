@@ -24,7 +24,7 @@ Built with Foundry (Solidity), Go (`net/http`), and SvelteKit 2 (Svelte 5, viem,
 
 **Part 1, smart contracts.** `SmartAccount` is an ERC-4337 account with ECDSA owner validation and scoped session keys. `SmartAccountFactory` deploys it behind ERC-1967 proxies at CREATE2 addresses. `Counter` and `FaucetToken` are demo targets for the account to call.
 
-**Part 2, EVM indexer.** A Go service reads `UserOperationEvent`, `AccountDeployed`, and `UserOperationRevertReason` logs from the EntryPoint v0.7 contract. It stores them in PostgreSQL and serves them through a REST API and a WebSocket feed.
+**Part 2, EVM indexer.** A Go service reads `UserOperationEvent`, `AccountDeployed`, and `UserOperationRevertReason` logs from the EntryPoint v0.7 contract. It stores all three in PostgreSQL. The REST API and the WebSocket feed serve one record per UserOp, with its account deployment and revert reason joined in, and the REST API also serves aggregate stats.
 
 **Shared frontend.** A SvelteKit app with three pages. `/` connects the wallet, deploys the account, and runs the owner flows, including session-key registration. `/session` sends UserOps signed by a session key. `/indexer` shows the indexer's live feed and stats.
 
@@ -87,7 +87,7 @@ bastion/
 ├── contracts/            # Foundry project
 │   ├── src/              # SmartAccount, SmartAccountFactory, Counter, FaucetToken
 │   ├── test/             # Foundry tests (*.t.sol)
-│   ├── script/           # Deploy.s.sol (factory, which deploys SmartAccount; Counter; FaucetToken), Counter.s.sol
+│   ├── script/           # Deploy.s.sol: factory (deploys the SmartAccount implementation), Counter, FaucetToken. Counter.s.sol: Counter only
 │   ├── deployments/      # Deployed addresses by chain ID (11155111.json for Sepolia)
 │   └── lib/              # Git submodules: forge-std, OpenZeppelin, account-abstraction, solady
 ├── indexer/              # Go module for the EntryPoint event indexer
@@ -96,7 +96,7 @@ bastion/
 ├── frontend/             # SvelteKit 2 app shared by both parts
 │   └── src/
 │       ├── routes/       # Pages: / (owner flows), /session, /indexer
-│       └── lib/          # Wallet and account state, UserOp helpers, components, generated ABIs
+│       └── lib/          # Wallet and account state, UserOp helpers, indexer feed client, components, ABIs (generated, git-ignored), addresses.ts
 ├── scripts/              # export-abis.sh, export-addresses.sh
 ├── .github/workflows/    # CI and repository automation
 ├── docker-compose.yml    # Local Postgres for make db-up
@@ -215,11 +215,11 @@ This walkthrough runs every flow in the app against Sepolia. Finish [Quick Start
 
 ### Steps
 
-After each step's title, bold text is the exact text shown in the UI. Each owner-signed step opens a wallet signature request for the UserOp hash (`personal_sign`), not a transaction.
+After each step's title, bold text is text shown in the UI, without any trailing colon. The steps assume a wallet that has not run the demo before. Each owner-signed step opens a wallet signature request for the UserOp hash (`personal_sign`), not a transaction.
 
 1. **Connect the wallet.** Open `http://localhost:5173/` and click **Connect Wallet**. If the wallet is on another network, the app asks it to switch to Sepolia with `wallet_switchEthereumChain`, or to add Sepolia with `wallet_addEthereumChain`. Approve the request. Under **Dashboard**, **Address** shows your wallet address and **Network** shows `Sepolia`.
 
-2. **Read the counterfactual address.** Under **Smart Account**, the card shows **Account Address**, which the app gets from `SmartAccountFactory.getAddress(owner, 0)`. **Status** reads **Not deployed** because `eth_getCode` returns `0x` for that address. The address is known before any code exists there. The **Interact** and **Session Keys** sections appear only after deployment.
+2. **Read the counterfactual address.** Under **Smart Account**, the card shows **Account Address**, which the app gets from `SmartAccountFactory.getAddress(owner, 0)`. **Status** reads **Not deployed** because `eth_getCode` returns `0x` for that address. The address is known before any code exists there. The **Interact** and **Session Keys** sections appear only after deployment. The salt is always `0`, so each wallet has one account. If this wallet has deployed it before, **Status** already reads **Deployed** and there is no **Deploy Account** button: skip to step 4.
 
 3. **Deploy the account.** Click **Deploy Account** and sign. The app sends a sponsored UserOp whose call is an empty `execute` to the account itself. Because the account has no code yet, the UserOp also carries the factory address and the `createAccount(owner, 0)` calldata. The EntryPoint deploys the proxy before it validates the UserOp, all in one transaction. A **UserOp Hash** row links to Jiffyscan. After the receipt, the app checks `eth_getCode` again and **Status** changes to **Deployed**.
 
@@ -227,11 +227,11 @@ After each step's title, bold text is the exact text shown in the UI. Each owner
 
 5. **Claim tokens.** In the **Faucet Token** card, click **Claim Tokens** and sign. The UserOp calls `FaucetToken.claim()` through `execute` in the same way. **Balance** shows the smart account's `BFT` balance, which grows by 100. `FaucetToken` allows one claim per address per hour, so a second claim within the hour reverts with `ClaimCooldown` and the card shows an error.
 
-6. **Create a session key.** In the **Register Session Key** card, click **Generate**. The browser creates a new key pair in page memory and fills **Key Address**. The private key appears under **Private key (save for session key demo)** with a **Copy** button. The app never stores it. Set the rest of the form:
+6. **Create a session key.** In the **Register Session Key** card, click **Generate**. The browser creates a new key pair in page memory and fills **Key Address**. The private key appears under **Private key (save for session key demo)** with a **Copy** button. The app keeps it only in page memory and never persists it. Set the rest of the form:
 
    - **Target Contract**: `Counter`
    - **Allowed Function**: `increment()`
-   - **Valid for (minutes)**: keep `60`, or enter any whole number from 1 up
+   - **Valid for (minutes)**: keep `60`, or enter a whole number from 1 to 10080 (7 days)
 
    The key's `validAfter` is the moment you click **Register Key**, and `validUntil` is that moment plus the minutes you entered. Use `Counter` with `increment()` for this walkthrough. A key for `transfer(address,uint256)` registers, but `/session` runs only functions without arguments. A key for `claim()` runs, but step 5 started the account's one-hour cooldown, so the claim fails until the hour passes.
 
@@ -248,7 +248,7 @@ After each step's title, bold text is the exact text shown in the UI. Each owner
 
 10. **Revoke the key.** Go back to the first tab. Under **Registered Keys**, click **Revoke** and sign. The UserOp calls `revokeSessionKey(key)` directly. The contract deletes the entry and emits `SessionKeyRevoked`, and the status changes to **Revoked**. On `/session`, click **Load Session Key** again. The page now shows `No session key registered for this address on the SmartAccount`. A UserOp signed by the revoked key fails validation, because `_validateSessionKey` returns `SIG_VALIDATION_FAILED` for a signer with no entry.
 
-11. **Watch the indexer.** Open `http://localhost:5173/indexer`. The status next to **Indexer Live Feed** reads **Live** while the WebSocket is open. It reads **Polling (REST)** while the page falls back to polling the REST API every 5 seconds. The table lists the newest UserOps first. It loads the latest 50 on open, adds each new one from the feed, and keeps at most 200. Your UserOps show your account in **Sender** and Pimlico's paymaster with a **Sponsored** badge. The step 3 UserOp also has a **Deployed** badge. Each row links the sender, block, and transaction to Etherscan. The stats tiles (**Total UserOps**, **Success Rate**, **Sponsored**, **Accounts Deployed**, and **Unique Senders**) refresh every 30 seconds and count every UserOp the indexer has stored. The indexer stores every UserOp that the shared Sepolia EntryPoint emits from `INDEXER_START_BLOCK` on, not only yours. **Sponsored** is the share of those UserOps that named a paymaster, so it can be below 100%.
+11. **Watch the indexer.** Open `http://localhost:5173/indexer`. To watch your own UserOps arrive, open it in another tab before step 3. The status next to **Indexer Live Feed** reads **Live** while the WebSocket is open. It reads **Polling (REST)** while the page falls back to polling the REST API every 5 seconds. On open, the table loads the 50 newest UserOps the indexer has stored. It then adds each new UserOp from the feed at the top and keeps at most 200. On a busy EntryPoint, UserOps from earlier steps can already be outside those 50. To list them, call `GET /api/operations?sender=<account address>` on the indexer. Your UserOps show your account in **Sender** and Pimlico's paymaster with a **Sponsored** badge. The step 3 UserOp also has a **Deployed** badge. Each row links the sender, block, and transaction to Etherscan. The stats tiles (**Total UserOps**, **Success Rate**, **Sponsored**, **Accounts Deployed**, and **Unique Senders**) refresh every 30 seconds and count every UserOp the indexer has stored. The indexer stores every UserOp that the shared Sepolia EntryPoint emits, not only yours. On an empty database it starts at `INDEXER_START_BLOCK`. After that it resumes from its saved cursor. **Sponsored** is the share of those UserOps that named a paymaster, so it can be below 100%.
 
 12. **(Optional) Observe reorg resilience.** Kill the indexer mid-demo (`Ctrl-C` on `make indexer-dev` / `make dev`) and restart it. On boot it resumes from the persisted cursor and rewinds `INDEXER_REORG_WINDOW` blocks to re-index anything that might have reorged in that window. The feed catches back up without double-counting — atomic `ReplaceOperationsAndSetCursor` deletes the rewound range and re-inserts in one transaction.
 
