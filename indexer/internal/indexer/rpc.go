@@ -71,6 +71,7 @@ type rpcLog struct {
 	Data            string   `json:"data"`
 	TransactionHash string   `json:"transactionHash"`
 	BlockNumber     string   `json:"blockNumber"`
+	BlockHash       string   `json:"blockHash"`
 	LogIndex        string   `json:"logIndex"`
 	Removed         bool     `json:"removed"`
 }
@@ -370,13 +371,13 @@ func (c *rpcClient) getTransactionByHash(ctx context.Context, txHash string) (rp
 	return *tx, nil
 }
 
-func (c *rpcClient) getBlockByNumber(ctx context.Context, number uint64) (rpcBlock, error) {
+func (c *rpcClient) getBlockByHash(ctx context.Context, hash string) (rpcBlock, error) {
 	var block *rpcBlock
-	if err := c.callWithRetry(ctx, "eth_getBlockByNumber", []any{fmt.Sprintf("0x%x", number), false}, &block); err != nil {
+	if err := c.callWithRetry(ctx, "eth_getBlockByHash", []any{hash, false}, &block); err != nil {
 		return rpcBlock{}, err
 	}
 	if block == nil {
-		return rpcBlock{}, fmt.Errorf("block %d not found", number)
+		return rpcBlock{}, fmt.Errorf("block %s not found", hash)
 	}
 
 	return *block, nil
