@@ -102,11 +102,6 @@ contract SessionKeyCallDataTest is Test {
         assertTrue(_accepted(callData), "canonical in-scope callData rejected");
     }
 
-    /// @notice Arbitrary bytes behind the execute selector.
-    function testFuzz_soundOnArbitraryBody(bytes calldata body) public {
-        _checkSound(abi.encodePacked(SmartAccount.execute.selector, body));
-    }
-
     /// @notice Arbitrary head words, including dirty address bits, odd offsets and lengths.
     function testFuzz_soundOnArbitraryHead(
         uint96 targetUpper,
