@@ -29,7 +29,7 @@ func TestReplaceEventsFromBlockReplacesEverythingFromBlockIntegration(t *testing
 	staleFailed := rangeOp("op-stale-failed", "tx-stale-failed", 102, 1)
 	above := rangeOp("op-above", "tx-above", 103, 0)
 
-	if err := ReplaceEventsFromBlock(
+	if _, err := ReplaceEventsFromBlock(
 		ctx, pool, rangeCursorKey, 99, 103,
 		[]UserOperation{below, stale, staleFailed, above},
 		[]AccountDeployment{rangeDeployment(below), rangeDeployment(stale), rangeDeployment(above)},
@@ -42,12 +42,13 @@ func TestReplaceEventsFromBlockReplacesEverythingFromBlockIntegration(t *testing
 	freshFailed := rangeOp("op-fresh-failed", "tx-fresh-failed", 102, 1)
 
 	// Moving the cursor back to 102 must take the row at 103 with it.
-	if err := ReplaceEventsFromBlock(
+	added, err := ReplaceEventsFromBlock(
 		ctx, pool, rangeCursorKey, 100, 102,
 		[]UserOperation{fresh, freshFailed},
 		[]AccountDeployment{rangeDeployment(fresh)},
 		[]UserOperationRevert{rangeRevert(freshFailed)},
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("replace range: %v", err)
 	}
 
@@ -67,6 +68,30 @@ func TestReplaceEventsFromBlockReplacesEverythingFromBlockIntegration(t *testing
 		},
 	})
 	assertCursor(t, pool, 102)
+	assertOperations(t, "added", added, "op-fresh", "op-fresh-failed")
+}
+
+// A rescan that finds the same operations reports none of them as added.
+func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	kept := rangeOp("op-kept", "tx-kept", 100, 0)
+	moved := rangeOp("op-moved", "tx-moved", 101, 0)
+	if _, err := ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 101, []UserOperation{kept, moved}, nil, nil); err != nil {
+		t.Fatalf("seed range: %v", err)
+	}
+
+	// The same transaction mined one block later is a new inclusion.
+	movedLater := rangeOp("op-moved", "tx-moved", 102, 0)
+	added, err := ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{kept, movedLater}, nil, nil)
+	if err != nil {
+		t.Fatalf("replace range: %v", err)
+	}
+	assertOperations(t, "added", added, "op-moved")
+	if len(added) == 1 && added[0].BlockNumber != 102 {
+		t.Errorf("added op-moved at block %d, want 102", added[0].BlockNumber)
+	}
 }
 
 // A reorg usually re-includes the same UserOperation in a different
@@ -81,7 +106,7 @@ func TestReplaceEventsFromBlockReincludedOperationIntegration(t *testing.T) {
 
 			original := rangeOp("op-reincluded", "tx-original", originalBlock, 0)
 			other := rangeOp("op-other", "tx-other", 95, 0)
-			if err := ReplaceEventsFromBlock(
+			if _, err := ReplaceEventsFromBlock(
 				ctx, pool, rangeCursorKey, 90, 101,
 				[]UserOperation{original, other},
 				[]AccountDeployment{rangeDeployment(original)},
@@ -91,12 +116,13 @@ func TestReplaceEventsFromBlockReincludedOperationIntegration(t *testing.T) {
 			}
 
 			reincluded := rangeOp("op-reincluded", "tx-reorged", 101, 3)
-			if err := ReplaceEventsFromBlock(
+			added, err := ReplaceEventsFromBlock(
 				ctx, pool, rangeCursorKey, 100, 101,
 				[]UserOperation{reincluded},
 				[]AccountDeployment{rangeDeployment(reincluded)},
 				[]UserOperationRevert{rangeRevert(reincluded)},
-			); err != nil {
+			)
+			if err != nil {
 				t.Fatalf("replace range: %v", err)
 			}
 
@@ -109,6 +135,7 @@ func TestReplaceEventsFromBlockReincludedOperationIntegration(t *testing.T) {
 				"user_operation_reverts": {"block=101 log=2003 tx=tx-reorged op=op-reincluded"},
 			})
 			assertCursor(t, pool, 101)
+			assertOperations(t, "added", added, "op-reincluded")
 		})
 	}
 }
@@ -120,7 +147,7 @@ func TestReplaceEventsFromBlockRollsBackOnFailureIntegration(t *testing.T) {
 			ctx := context.Background()
 
 			seeded := rangeOp("op-seeded", "tx-seeded", 100, 0)
-			if err := ReplaceEventsFromBlock(
+			if _, err := ReplaceEventsFromBlock(
 				ctx, pool, rangeCursorKey, 100, 102,
 				[]UserOperation{seeded},
 				[]AccountDeployment{rangeDeployment(seeded)},
@@ -148,7 +175,7 @@ func TestReplaceEventsFromBlockRollsBackOnFailureIntegration(t *testing.T) {
 				reverts[1].UserOpHash = truncated
 			}
 
-			err := ReplaceEventsFromBlock(
+			_, err := ReplaceEventsFromBlock(
 				ctx, pool, rangeCursorKey, 100, 104,
 				operations, deployments, reverts,
 			)
@@ -278,6 +305,18 @@ func storedEvents(t *testing.T, pool *pgxpool.Pool, table string) []string {
 
 func hashLabel(hash []byte) string {
 	return strings.TrimRight(string(hash), "\x00")
+}
+
+func assertOperations(t *testing.T, what string, got []UserOperation, wantLabels ...string) {
+	t.Helper()
+
+	labels := make([]string, 0, len(got))
+	for _, op := range got {
+		labels = append(labels, hashLabel(op.UserOpHash))
+	}
+	if !slices.Equal(labels, wantLabels) {
+		t.Errorf("%s operations = %v, want %v", what, labels, wantLabels)
+	}
 }
 
 func assertCursor(t *testing.T, pool *pgxpool.Pool, want uint64) {
