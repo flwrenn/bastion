@@ -191,19 +191,18 @@ func (c stubChain) answer(method string, params []json.RawMessage) (any, error) 
 		}
 		return logs, nil
 
-	case "eth_getBlockByNumber":
-		var number string
-		if err := json.Unmarshal(params[0], &number); err != nil {
-			return nil, fmt.Errorf("eth_getBlockByNumber number: %w", err)
+	case "eth_getBlockByHash":
+		var hash string
+		if err := json.Unmarshal(params[0], &hash); err != nil {
+			return nil, fmt.Errorf("eth_getBlockByHash hash: %w", err)
 		}
-		block, err := parseHexUint64(number)
+		block, err := parseHexUint64(strings.TrimPrefix(hashLabel(mustDecodeHex(hash)), "block-"))
 		if err != nil {
-			return nil, fmt.Errorf("eth_getBlockByNumber number: %w", err)
+			return nil, fmt.Errorf("eth_getBlockByHash hash %s: %w", hash, err)
 		}
-		// Both chains report the same timestamp at a given height. The
-		// block-timestamp cache is keyed by height and is not invalidated on
-		// reorg (#66), so this test does not assert block_timestamp.
-		return rpcBlock{Number: number, Timestamp: fmt.Sprintf("0x%x", 1_700_000_000+12*block)}, nil
+		// Both chains serve the same block at a given height; reorged
+		// timestamps are covered by TestReorgStoresCanonicalBlockTimestampIntegration.
+		return rpcBlock{Number: fmt.Sprintf("0x%x", block), Timestamp: fmt.Sprintf("0x%x", 1_700_000_000+12*block)}, nil
 
 	default:
 		return nil, fmt.Errorf("stub node does not serve %s", method)
@@ -224,6 +223,7 @@ func userOperationLog(op, tx string, block, logIndex uint64, success bool) rpcLo
 		Data:            "0x" + hexWord(0) + hexWord(successWord) + hexWord(21000) + hexWord(21000),
 		TransactionHash: labelHash(tx),
 		BlockNumber:     fmt.Sprintf("0x%x", block),
+		BlockHash:       stubBlockHash(block),
 		LogIndex:        fmt.Sprintf("0x%x", logIndex),
 	}
 }
@@ -235,6 +235,7 @@ func accountDeployedLog(op, tx string, block, logIndex uint64) rpcLog {
 		Data:            "0x" + hexWord(0xfa) + hexWord(0),
 		TransactionHash: labelHash(tx),
 		BlockNumber:     fmt.Sprintf("0x%x", block),
+		BlockHash:       stubBlockHash(block),
 		LogIndex:        fmt.Sprintf("0x%x", logIndex),
 	}
 }
@@ -246,8 +247,21 @@ func revertReasonLog(op, tx string, block, logIndex uint64) rpcLog {
 		Data:            "0x" + hexWord(0) + hexWord(64) + hex.EncodeToString(encodeBytes([]byte("boom"))),
 		TransactionHash: labelHash(tx),
 		BlockNumber:     fmt.Sprintf("0x%x", block),
+		BlockHash:       stubBlockHash(block),
 		LogIndex:        fmt.Sprintf("0x%x", logIndex),
 	}
+}
+
+func stubBlockHash(block uint64) string {
+	return labelHash(fmt.Sprintf("block-0x%x", block))
+}
+
+func mustDecodeHex(value string) []byte {
+	decoded, err := hex.DecodeString(strings.TrimPrefix(value, "0x"))
+	if err != nil {
+		panic(err)
+	}
+	return decoded
 }
 
 // labelHash encodes a fixture name as a 32-byte hash, so stored rows can be
