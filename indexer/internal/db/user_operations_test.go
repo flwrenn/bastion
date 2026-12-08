@@ -6,14 +6,13 @@ import (
 	"testing"
 )
 
-func TestReplaceEventsAndSetCursorRejectsNilPool(t *testing.T) {
+func TestReplaceEventsFromBlockRejectsNilPool(t *testing.T) {
 	t.Parallel()
 
-	err := ReplaceEventsAndSetCursor(
+	err := ReplaceEventsFromBlock(
 		context.Background(),
 		nil,
 		"user_operations.last_indexed_block",
-		0,
 		0,
 		0,
 		nil, nil, nil,
@@ -26,14 +25,13 @@ func TestReplaceEventsAndSetCursorRejectsNilPool(t *testing.T) {
 	}
 }
 
-func TestReplaceEventsAndSetCursorRejectsEmptyStateKey(t *testing.T) {
+func TestReplaceEventsFromBlockRejectsEmptyStateKey(t *testing.T) {
 	t.Parallel()
 
-	err := ReplaceEventsAndSetCursor(
+	err := ReplaceEventsFromBlock(
 		context.Background(),
 		nil,
 		"",
-		0,
 		0,
 		0,
 		nil, nil, nil,
