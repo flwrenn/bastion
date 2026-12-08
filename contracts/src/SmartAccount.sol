@@ -25,6 +25,12 @@ contract SmartAccount is BaseAccount, Initializable {
     /// @notice The EOA that owns this account and can sign UserOperations.
     address public owner;
 
+    /// @notice Incremented by every ownership transfer. Packed into `owner`'s slot.
+    ///         Session keys are stored per epoch, so a transfer leaves every key
+    ///         registered under a previous owner unreachable in O(1). There is no key
+    ///         list to iterate, so planting many keys cannot make rotation run out of gas.
+    uint96 public ownerEpoch;
+
     /// @notice The canonical EntryPoint v0.7 contract. Set once at construction
     ///         and shared across all proxies (lives in the implementation, not storage).
     IEntryPoint private immutable _ENTRY_POINT;
@@ -37,8 +43,8 @@ contract SmartAccount is BaseAccount, Initializable {
         uint48 validUntil;
     }
 
-    /// @notice Registered session keys. A key with `validUntil == 0` is not registered.
-    mapping(address => SessionKeyData) public sessionKeys;
+    /// @notice Session keys by owner epoch. A key with `validUntil == 0` is not registered.
+    mapping(uint256 epoch => mapping(address key => SessionKeyData)) private _sessionKeys;
 
     // ───────────────────────────── Events ──────────────────────────────
 
@@ -158,11 +164,12 @@ contract SmartAccount is BaseAccount, Initializable {
         ) {
             revert InvalidSessionKeyParams();
         }
-        if (sessionKeys[key].validUntil != 0) {
+        mapping(address => SessionKeyData) storage keys = _currentSessionKeys();
+        if (keys[key].validUntil != 0) {
             revert SessionKeyAlreadyRegistered(key);
         }
 
-        sessionKeys[key] = SessionKeyData({
+        keys[key] = SessionKeyData({
             allowedTarget: allowedTarget,
             allowedSelector: allowedSelector,
             validAfter: validAfter,
@@ -177,18 +184,40 @@ contract SmartAccount is BaseAccount, Initializable {
     ///         registerSessionKey — session keys cannot reach this function.
     /// @param key The session key address to revoke.
     function revokeSessionKey(address key) external onlyOwnerOrEntryPoint {
-        if (sessionKeys[key].validUntil == 0) {
+        mapping(address => SessionKeyData) storage keys = _currentSessionKeys();
+        if (keys[key].validUntil == 0) {
             revert SessionKeyNotRegistered(key);
         }
 
-        delete sessionKeys[key];
+        delete keys[key];
         emit SessionKeyRevoked(key);
+    }
+
+    /// @notice Returns a session key's configuration under the current owner.
+    ///         All fields are zero if the key is not registered, including keys
+    ///         registered before the latest ownership transfer.
+    /// @param key The session key address.
+    /// @return allowedTarget   The contract this key may call.
+    /// @return allowedSelector The function selector this key may invoke.
+    /// @return validAfter      Timestamp after which the key is active.
+    /// @return validUntil      Timestamp after which the key expires (0 = not registered).
+    function sessionKeys(address key)
+        external
+        view
+        returns (address allowedTarget, bytes4 allowedSelector, uint48 validAfter, uint48 validUntil)
+    {
+        SessionKeyData storage sk = _currentSessionKeys()[key];
+        return (sk.allowedTarget, sk.allowedSelector, sk.validAfter, sk.validUntil);
     }
 
     // ──────────────────────────── Ownership ────────────────────────────
 
-    /// @notice Transfer ownership of this account to a new EOA. Callable by the
-    ///         current owner directly or via the EntryPoint (owner-signed UserOp).
+    /// @notice Transfer ownership of this account to a new EOA and revoke every
+    ///         session key. Callable by the current owner directly or via the
+    ///         EntryPoint (owner-signed UserOp). Revoking all keys is what makes
+    ///         rotation cut a compromised owner's authority: otherwise a key planted
+    ///         with the old owner key would keep working, and keys can't be listed
+    ///         on-chain for the new owner to find and revoke one by one.
     ///         Session keys cannot reach this function — same rationale as
     ///         registerSessionKey: a self-call via execute has msg.sender =
     ///         address(this), which fails the modifier.
@@ -200,6 +229,7 @@ contract SmartAccount is BaseAccount, Initializable {
         if (newOwner == address(0)) revert InvalidNewOwner();
         address previousOwner = owner;
         owner = newOwner;
+        ownerEpoch++;
         emit OwnershipTransferred(previousOwner, newOwner);
     }
 
@@ -267,7 +297,7 @@ contract SmartAccount is BaseAccount, Initializable {
     /// @param callData The full userOp.callData.
     /// @return validationData Packed (sigFailed, validUntil, validAfter) or SIG_VALIDATION_FAILED.
     function _validateSessionKey(address signer, bytes calldata callData) internal view returns (uint256) {
-        SessionKeyData storage sk = sessionKeys[signer];
+        SessionKeyData storage sk = _currentSessionKeys()[signer];
 
         if (sk.validUntil == 0) {
             return SIG_VALIDATION_FAILED;
@@ -309,6 +339,10 @@ contract SmartAccount is BaseAccount, Initializable {
         }
 
         return _packValidationData(false, sk.validUntil, sk.validAfter);
+    }
+
+    function _currentSessionKeys() internal view returns (mapping(address => SessionKeyData) storage) {
+        return _sessionKeys[ownerEpoch];
     }
 
     function _checkOwnerOrEntryPoint() internal view {
