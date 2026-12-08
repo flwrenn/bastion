@@ -71,6 +71,9 @@ type fakeChain struct {
 	// beforeGetBlock runs with the lock released before a block is served,
 	// so a test can reorg the chain between eth_getLogs and the block fetch.
 	beforeGetBlock func()
+	// afterGetLogs runs with the lock released after eth_getLogs is answered,
+	// so a test can reorg the chain between two log chunks of one commit.
+	afterGetLogs func()
 
 	getLogsRanges [][2]uint64
 	blockFetches  int
@@ -172,6 +175,14 @@ func (c *fakeChain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, rpcErr := c.answer(req.Method, req.Params)
+	if req.Method == "eth_getLogs" {
+		c.mu.Lock()
+		hook := c.afterGetLogs
+		c.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
 	response := map[string]any{"jsonrpc": jsonRPCVersion, "id": req.ID}
 	if rpcErr != "" {
 		response["error"] = map[string]any{"code": -32000, "message": rpcErr}
