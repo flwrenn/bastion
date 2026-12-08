@@ -260,3 +260,53 @@ func testIntOp(sender, paymaster []byte, success bool, block int64, logIdx int32
 		LogIndex:       logIdx,
 	}
 }
+
+// count(*) OVER() yields no row on an empty page, so total used to read 0
+// once offset passed the last row, with or without a sender filter.
+func TestListOperationsTotalOnEveryPageIntegration(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	senderA := make([]byte, 20)
+	senderA[19] = 0x0A
+	senderB := make([]byte, 20)
+	senderB[19] = 0x0B
+	paymaster := make([]byte, 20)
+
+	ops := []UserOperation{
+		testIntOp(senderA, paymaster, true, 100, 0),
+		testIntOp(senderA, paymaster, true, 101, 0),
+		testIntOp(senderB, paymaster, true, 102, 0),
+	}
+	if err := ReplaceEventsAndSetCursor(ctx, pool, "test_cursor", 100, 102, 102, ops, nil, nil); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	tests := []struct {
+		name      string
+		params    ListParams
+		wantRows  int
+		wantTotal int64
+	}{
+		{"first page", ListParams{Limit: 2}, 2, 3},
+		{"last partial page", ListParams{Limit: 2, Offset: 2}, 1, 3},
+		{"offset at total", ListParams{Limit: 2, Offset: 3}, 0, 3},
+		{"offset past total", ListParams{Limit: 2, Offset: 50}, 0, 3},
+		{"sender filter, offset past total", ListParams{Sender: senderA, Limit: 2, Offset: 2}, 0, 2},
+		{"sender with no rows", ListParams{Sender: make([]byte, 20), Limit: 2}, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, total, err := ListOperations(ctx, pool, tt.params)
+			if err != nil {
+				t.Fatalf("ListOperations: %v", err)
+			}
+			if len(got) != tt.wantRows {
+				t.Errorf("rows = %d, want %d", len(got), tt.wantRows)
+			}
+			if total != tt.wantTotal {
+				t.Errorf("total = %d, want %d", total, tt.wantTotal)
+			}
+		})
+	}
+}
