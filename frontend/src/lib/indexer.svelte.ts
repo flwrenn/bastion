@@ -80,7 +80,7 @@ class IndexerFeed {
 		this.abort = new AbortController();
 		this.reconnectDelay = RECONNECT_DELAY;
 		this.status = 'connecting';
-		this.loadInitial();
+		this.loadLatest();
 		this.openWS();
 		this.startStatsRefresh();
 	}
@@ -116,11 +116,17 @@ class IndexerFeed {
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
+				let msg: Partial<UserOperation> & { type?: string };
 				try {
-					const op: UserOperation = JSON.parse(e.data as string);
-					this.addOperation(op);
+					msg = JSON.parse(e.data as string);
 				} catch {
-					// Ignore malformed messages.
+					return; // Ignore malformed messages.
+				}
+				if (msg.type === 'resync') {
+					// The server dropped operations it could not deliver in time.
+					this.loadLatest();
+				} else if (typeof msg.userOpHash === 'string') {
+					this.addOperation(msg as UserOperation);
 				}
 			};
 
@@ -187,8 +193,7 @@ class IndexerFeed {
 			this.pollFailures = 0;
 			this.startStatsRefresh(); // REST is alive — restart stats if stopped.
 			const body: { data: UserOperation[] } = await res.json();
-			// REST returns newest first; reverse so addOperation prepends correctly.
-			for (const op of body.data.reverse()) {
+			for (const op of body.data) {
 				this.addOperation(op);
 			}
 		} catch {
@@ -211,16 +216,15 @@ class IndexerFeed {
 		}
 	}
 
-	/** Load the most recent operations from the REST API (initial page load). */
-	private async loadInitial() {
+	/** Load the most recent operations from the REST API (page load and resync). */
+	private async loadLatest() {
 		const signal = this.abort?.signal;
 		try {
 			const apiUrl = indexerUrl() + '/api/operations';
 			const res = await fetch(`${apiUrl}?limit=50`, { signal });
 			if (!res.ok) return;
 			const body: { data: UserOperation[] } = await res.json();
-			// REST returns newest first — add in reverse so newest ends up at index 0.
-			for (const op of body.data.reverse()) {
+			for (const op of body.data) {
 				this.addOperation(op);
 			}
 		} catch {
@@ -272,10 +276,22 @@ class IndexerFeed {
 
 	// --- shared ---
 
+	/**
+	 * Insert newest-first by chain position. REST pages and live messages
+	 * interleave (initial load, resync, polling), so arrival order is not
+	 * chain order.
+	 */
 	private addOperation(op: UserOperation) {
 		if (this.seenHashes.has(op.userOpHash)) return;
 		this.seenHashes.add(op.userOpHash);
-		this.operations = [op, ...this.operations].slice(0, MAX_OPERATIONS);
+		const at = this.operations.findIndex(
+			(o) =>
+				o.blockNumber < op.blockNumber ||
+				(o.blockNumber === op.blockNumber && o.logIndex < op.logIndex)
+		);
+		const next = [...this.operations];
+		next.splice(at === -1 ? next.length : at, 0, op);
+		this.operations = next.slice(0, MAX_OPERATIONS);
 		// Trim the dedup set to avoid unbounded growth.
 		if (this.seenHashes.size > MAX_OPERATIONS * 2) {
 			const keep = this.operations.map((o) => o.userOpHash);
