@@ -29,9 +29,9 @@ export type UserOpResult = {
 
 /** Create a SmartAccountClient (bundler + paymaster) for a given SmartAccount adapter.
  *
- * Uses Pimlico's `pimlico_*` paymaster methods (free-tier compatible) via
- * `createPimlicoClient`, NOT the ERC-7677 `pm_*` methods that viem's
- * `createPaymasterClient` would call (those are paid-tier on Pimlico).
+ * `createPimlicoClient` extends viem's paymaster actions, so sponsorship calls
+ * the ERC-7677 `pm_getPaymasterStubData` and `pm_getPaymasterData` methods.
+ * Gas prices come from `pimlico_getUserOperationGasPrice`.
  */
 export async function createBundlerClientFor(account: SmartAccount) {
 	const pimlico = pimlicoUrl();
