@@ -159,7 +159,7 @@ Optional indexer env vars:
 - `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`)
 - `INDEXER_RPC_RETRY_BASE_DELAY` — initial backoff delay between retries (default `500ms`)
 - `INDEXER_RPC_RETRY_MAX_DELAY` — maximum backoff delay cap (default `30s`)
-- `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`)
+- `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`). A UserOp whose transaction input does not decode is still indexed, without `target`/`calldata`.
 - `INDEXER_ALLOW_CURSOR_TRIM` — allow destructive trim when cursor is ahead of safe head (default `false`)
 
 ### Makefile (all components)
@@ -272,6 +272,12 @@ The indexer's Postgres integration tests, which include the reorg tests, skip un
 ```sh
 make db-up
 TEST_DATABASE_URL='postgres://bastion:bastion@localhost:54322/bastion?sslmode=disable' make indexer-test
+```
+
+The indexer's ABI decoders have fuzz targets. `go test` replays their seed corpus in `indexer/internal/indexer/testdata/fuzz`, which holds calldata and logs captured from the real EntryPoint v0.7 and every input that once crashed the indexer. To fuzz one target, run this from `indexer/`:
+
+```sh
+go test -run '^$' -fuzz '^FuzzDecodeHandleOpsInput$' -fuzztime 10m ./internal/indexer/
 ```
 
 CI runs the contract tests, the indexer tests against Postgres, and the frontend lint, type check, and build on every pull request. It fails if any Go test is skipped.
