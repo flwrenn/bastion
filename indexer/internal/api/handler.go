@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -244,8 +245,11 @@ func intQuery(r *http.Request, key string, def int) int {
 	if v == "" {
 		return def
 	}
+	// Out-of-range input comes back clamped to the int limit with ErrRange;
+	// keeping it lets the caller's range checks reject it instead of
+	// silently serving the default.
 	n, err := strconv.Atoi(v)
-	if err != nil {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return def
 	}
 	return n
