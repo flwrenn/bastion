@@ -9,7 +9,7 @@ import (
 func TestReplaceEventsFromBlockRejectsNilPool(t *testing.T) {
 	t.Parallel()
 
-	err := ReplaceEventsFromBlock(
+	_, err := ReplaceEventsFromBlock(
 		context.Background(),
 		nil,
 		"user_operations.last_indexed_block",
@@ -28,7 +28,7 @@ func TestReplaceEventsFromBlockRejectsNilPool(t *testing.T) {
 func TestReplaceEventsFromBlockRejectsEmptyStateKey(t *testing.T) {
 	t.Parallel()
 
-	err := ReplaceEventsFromBlock(
+	_, err := ReplaceEventsFromBlock(
 		context.Background(),
 		nil,
 		"",
