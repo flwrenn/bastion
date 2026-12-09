@@ -318,6 +318,26 @@ func ReplaceEventsFromBlock(
 	return added, nil
 }
 
+// LowestStoredBlockBelow returns the lowest block below beforeBlock that holds
+// a stored row of any of the given operations, and whether one exists.
+func LowestStoredBlockBelow(ctx context.Context, pool *pgxpool.Pool, hashes [][]byte, beforeBlock uint64) (uint64, bool, error) {
+	before, err := toInt64(beforeBlock)
+	if err != nil {
+		return 0, false, fmt.Errorf("convert before block: %w", err)
+	}
+	var lowest *int64
+	if err := pool.QueryRow(ctx,
+		"SELECT min(block_number) FROM user_operations WHERE user_op_hash = ANY($1) AND block_number < $2",
+		hashes, before,
+	).Scan(&lowest); err != nil {
+		return 0, false, fmt.Errorf("find lowest stored block below %d: %w", beforeBlock, err)
+	}
+	if lowest == nil {
+		return 0, false, nil
+	}
+	return uint64(*lowest), true, nil
+}
+
 func inclusionKey(op UserOperation, revertReason []byte) string {
 	return fmt.Sprintf(
 		"%x/%x/%d/%d/%d/%t/%s/%s/%x/%x/%x",
