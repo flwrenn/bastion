@@ -12,6 +12,11 @@ remappings = [
 
 fs_permissions = [{ access = "read-write", path = "deployments/" }]
 
+# CI-sized defaults; run deeper locally with FOUNDRY_INVARIANT_RUNS / FOUNDRY_FUZZ_RUNS.
+[invariant]
+runs = 64
+depth = 100
+
 [fmt]
 line_length = 120
 

@@ -4,6 +4,10 @@
        frontend-dev frontend-build frontend-lint \
        db-up db-down db-logs
 
+# Forge runs from contracts/, so it never sees the root .env on its own.
+-include .env
+export
+
 # ── Foundry ──────────────────────────────────────────────────
 forge-build:
 	cd contracts && forge build
@@ -51,10 +55,10 @@ indexer-dev:
 	cd indexer && go run ./cmd/indexer
 
 # ── Frontend ─────────────────────────────────────────────────
-frontend-dev:
+frontend-dev: export-abis
 	cd frontend && pnpm dev
 
-frontend-build:
+frontend-build: export-abis
 	cd frontend && pnpm build
 
 frontend-lint:
@@ -69,7 +73,7 @@ export-addresses:
 
 # ── Full stack ───────────────────────────────────────────────
 dev:
-	$(MAKE) -j3 indexer-dev forge-build frontend-dev
+	$(MAKE) -j2 indexer-dev frontend-dev
 
 build: forge-build indexer-build frontend-build
 

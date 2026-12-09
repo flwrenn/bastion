@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
 import {Test, Vm} from "forge-std/Test.sol";
@@ -9,6 +9,7 @@ import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/Messa
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {SmartAccount} from "../src/SmartAccount.sol";
 import {Counter} from "../src/Counter.sol";
+import {FaucetToken} from "../src/FaucetToken.sol";
 
 contract SmartAccountTest is Test {
     using MessageHashUtils for bytes32;
@@ -556,6 +557,30 @@ contract SmartAccountTest is Test {
         assertEq(validationData, 1); // SIG_VALIDATION_FAILED
     }
 
+    /// @notice Solidity's decoder reverts on an address word with non-zero upper
+    ///         12 bytes, so execute() could never run this op. Validation must
+    ///         reject it rather than let it burn gas in the execution phase.
+    function test_validateUserOp_sessionKey_dirtyTargetUpperBytes() public {
+        (address sessionKey, uint256 sessionPrivKey) = makeAddrAndKey("sessionKey");
+
+        vm.prank(owner);
+        account.registerSessionKey(sessionKey, address(counter), Counter.increment.selector, uint48(100), uint48(5000));
+
+        // Bytes 4..15 are the upper 12 bytes of the target word; dirty each one in turn.
+        for (uint256 i = 4; i < 16; i++) {
+            bytes memory callData =
+                abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
+            callData[i] = 0x01;
+            PackedUserOperation memory userOp = _buildUserOp(callData);
+            userOp.signature = _signUserOp(userOp, sessionPrivKey);
+            bytes32 userOpHash = this.getUserOpHash(userOp);
+
+            vm.prank(address(entryPoint));
+            uint256 validationData = account.validateUserOp(userOp, userOpHash, 0);
+            assertEq(validationData, 1); // SIG_VALIDATION_FAILED
+        }
+    }
+
     function test_validateUserOp_sessionKey_zeroDataLength() public {
         (address sessionKey, uint256 sessionPrivKey) = makeAddrAndKey("sessionKey");
 
@@ -831,6 +856,229 @@ contract SmartAccountTest is Test {
         // Confirm the escalation had no effect: "evil" key was not registered.
         (,,, uint48 evilValidUntil) = account.sessionKeys(makeAddr("evil"));
         assertEq(evilValidUntil, 0, "evil session key must not be registered");
+    }
+
+    // ───────────────────── Ownership transfer tests ────────────────────
+
+    function test_transferOwnership_updatesOwnerAndEmitsEvent() public {
+        address newOwner = makeAddr("newOwner");
+
+        vm.expectEmit(true, true, false, false);
+        emit SmartAccount.OwnershipTransferred(owner, newOwner);
+
+        vm.prank(owner);
+        account.transferOwnership(newOwner);
+
+        assertEq(account.owner(), newOwner);
+    }
+
+    function test_transferOwnership_revertsZeroAddress() public {
+        vm.prank(owner);
+        vm.expectRevert(SmartAccount.InvalidNewOwner.selector);
+        account.transferOwnership(address(0));
+    }
+
+    function test_transferOwnership_revertsFromStranger() public {
+        vm.prank(stranger);
+        vm.expectRevert(SmartAccount.OnlyOwnerOrEntryPoint.selector);
+        account.transferOwnership(stranger);
+    }
+
+    function test_transferOwnership_viaEntryPoint() public {
+        address newOwner = makeAddr("newOwner");
+
+        bytes memory callData = abi.encodeCall(SmartAccount.transferOwnership, (newOwner));
+        PackedUserOperation memory userOp = _buildUserOp(callData);
+        userOp.signature = _signUserOp(userOp, ownerKey);
+
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = userOp;
+        entryPoint.handleOps(ops, beneficiary);
+
+        assertEq(account.owner(), newOwner);
+    }
+
+    function test_transferOwnership_sessionKeyCannotEscalateViaSelfCall() public {
+        (address sessionKey, uint256 sessionPrivKey) = makeAddrAndKey("sessionKey");
+        address attacker = makeAddr("attacker");
+
+        // Deliberately scope the session key to target the account itself with
+        // transferOwnership's selector. _validateSessionKey passes (target, selector,
+        // and time bounds all match), but the self-call during execution hits
+        // onlyOwnerOrEntryPoint because msg.sender is address(account), not the
+        // EntryPoint or owner. Defense-in-depth: validation alone doesn't prevent
+        // this; the modifier does.
+        vm.prank(owner);
+        account.registerSessionKey(
+            sessionKey,
+            address(account),
+            SmartAccount.transferOwnership.selector,
+            uint48(block.timestamp),
+            uint48(block.timestamp + 1 hours)
+        );
+
+        bytes memory innerData = abi.encodeCall(SmartAccount.transferOwnership, (attacker));
+        bytes memory callData = abi.encodeCall(SmartAccount.execute, (address(account), 0, innerData));
+        PackedUserOperation memory userOp = _buildUserOp(callData);
+        userOp.signature = _signUserOp(userOp, sessionPrivKey);
+        bytes32 userOpHash = this.getUserOpHash(userOp);
+
+        // Validation succeeds — target and selector match the session key scope.
+        vm.prank(address(entryPoint));
+        uint256 validationData = account.validateUserOp(userOp, userOpHash, 0);
+        assertNotEq(validationData, 1, "validation should pass for scoped self-call");
+
+        // But the full flow through handleOps records success=false: the inner
+        // self-call reverts with OnlyOwnerOrEntryPoint because msg.sender is
+        // address(account) during the delegated call.
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = userOp;
+
+        vm.recordLogs();
+        entryPoint.handleOps(ops, beneficiary);
+
+        // The UserOperationEvent's success field (2nd non-indexed param) should be false.
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool foundEvent = false;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (
+                logs[i].topics[0]
+                    == keccak256("UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)")
+            ) {
+                (, bool success,,) = abi.decode(logs[i].data, (uint256, bool, uint256, uint256));
+                assertFalse(success, "self-call should fail at execution time");
+                foundEvent = true;
+                break;
+            }
+        }
+        assertTrue(foundEvent, "UserOperationEvent not emitted");
+
+        // Confirm the escalation had no effect: owner is unchanged.
+        assertEq(account.owner(), owner, "owner must not change via session key self-call");
+    }
+
+    function test_transferOwnership_newOwnerSignatureValidAfterTransfer() public {
+        (address newOwner, uint256 newOwnerKey) = makeAddrAndKey("newOwner");
+
+        vm.prank(owner);
+        account.transferOwnership(newOwner);
+
+        bytes memory callData =
+            abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
+        PackedUserOperation memory userOp = _buildUserOp(callData);
+        userOp.signature = _signUserOp(userOp, newOwnerKey);
+        bytes32 userOpHash = this.getUserOpHash(userOp);
+
+        vm.prank(address(entryPoint));
+        uint256 validationData = account.validateUserOp(userOp, userOpHash, 0);
+        assertEq(validationData, 0); // SIG_VALIDATION_SUCCESS
+
+        // Full flow: the nonce is only consumed by handleOps (a direct
+        // validateUserOp call doesn't touch the EntryPoint's NonceManager),
+        // so the same op can go through the real path.
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = userOp;
+        entryPoint.handleOps(ops, beneficiary);
+
+        assertEq(counter.getCount(address(account)), 1);
+    }
+
+    function test_transferOwnership_oldOwnerSignatureRejectedAfterTransfer() public {
+        address newOwner = makeAddr("newOwner");
+
+        vm.prank(owner);
+        account.transferOwnership(newOwner);
+
+        // The old owner is neither the current owner nor a registered session key.
+        bytes memory callData =
+            abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
+        PackedUserOperation memory userOp = _buildUserOp(callData);
+        userOp.signature = _signUserOp(userOp, ownerKey);
+        bytes32 userOpHash = this.getUserOpHash(userOp);
+
+        vm.prank(address(entryPoint));
+        uint256 validationData = account.validateUserOp(userOp, userOpHash, 0);
+        assertEq(validationData, 1); // SIG_VALIDATION_FAILED
+    }
+
+    /// @notice A holder of a compromised owner key plants a far-future session key
+    ///         scoped to token.transfer, then the real owner rotates. The planted key
+    ///         must not be able to drain the account afterwards.
+    function test_transferOwnership_revokesSessionKeysRegisteredBefore() public {
+        FaucetToken token = new FaucetToken();
+        vm.prank(address(account));
+        token.claim();
+        uint256 balance = token.balanceOf(address(account));
+
+        (address plantedKey, uint256 plantedPrivKey) = makeAddrAndKey("plantedKey");
+        address attacker = makeAddr("attacker");
+
+        vm.prank(owner);
+        account.registerSessionKey(
+            plantedKey, address(token), token.transfer.selector, uint48(block.timestamp), type(uint48).max
+        );
+
+        vm.prank(owner);
+        account.transferOwnership(makeAddr("newOwner"));
+
+        bytes memory callData = abi.encodeCall(
+            SmartAccount.execute, (address(token), 0, abi.encodeCall(token.transfer, (attacker, balance)))
+        );
+        PackedUserOperation memory userOp = _buildUserOp(callData);
+        userOp.signature = _signUserOp(userOp, plantedPrivKey);
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = userOp;
+
+        vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
+        entryPoint.handleOps(ops, beneficiary);
+
+        assertEq(token.balanceOf(address(account)), balance);
+        assertEq(token.balanceOf(attacker), 0);
+    }
+
+    function test_transferOwnership_sessionKeysReadAsUnregistered() public {
+        (address sessionKey,) = makeAddrAndKey("sessionKey");
+        address newOwner = makeAddr("newOwner");
+
+        vm.prank(owner);
+        account.registerSessionKey(sessionKey, address(counter), Counter.increment.selector, uint48(100), uint48(5000));
+
+        vm.prank(owner);
+        account.transferOwnership(newOwner);
+
+        (address target, bytes4 selector, uint48 validAfter, uint48 validUntil) = account.sessionKeys(sessionKey);
+        assertEq(target, address(0));
+        assertEq(selector, bytes4(0));
+        assertEq(validAfter, 0);
+        assertEq(validUntil, 0);
+
+        vm.prank(newOwner);
+        vm.expectRevert(abi.encodeWithSelector(SmartAccount.SessionKeyNotRegistered.selector, sessionKey));
+        account.revokeSessionKey(sessionKey);
+    }
+
+    function test_transferOwnership_newOwnerCanReRegisterKey() public {
+        (address sessionKey, uint256 sessionPrivKey) = makeAddrAndKey("sessionKey");
+        address newOwner = makeAddr("newOwner");
+
+        vm.prank(owner);
+        account.registerSessionKey(sessionKey, address(counter), Counter.increment.selector, uint48(100), uint48(5000));
+
+        vm.prank(owner);
+        account.transferOwnership(newOwner);
+
+        vm.prank(newOwner);
+        account.registerSessionKey(sessionKey, address(counter), Counter.increment.selector, uint48(200), uint48(6000));
+
+        bytes memory callData =
+            abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
+        PackedUserOperation memory userOp = _buildUserOp(callData);
+        userOp.signature = _signUserOp(userOp, sessionPrivKey);
+        bytes32 userOpHash = this.getUserOpHash(userOp);
+
+        vm.prank(address(entryPoint));
+        uint256 validationData = account.validateUserOp(userOp, userOpHash, 0);
+        assertEq(validationData, (uint256(200) << 208) | (uint256(6000) << 160));
     }
 
     // ─────────────── Execution: ETH forwarding & reverts ──────────────
