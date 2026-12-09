@@ -79,8 +79,13 @@ class IndexerFeed {
 	 * replaces them.
 	 */
 	private resyncBaseline: Set<string> | null = null;
-	/** Bumped by every refresh and disconnect so a superseded page is dropped. */
+	/** Number of the latest REST page request. */
 	private pageSeq = 0;
+	/**
+	 * Pages from requests numbered below this are dropped: they began before a
+	 * disconnect, the latest resync, or the page that repaired it.
+	 */
+	private pageFloor = 0;
 
 	/** Open the WebSocket connection and load initial data from REST. */
 	connect() {
@@ -89,7 +94,7 @@ class IndexerFeed {
 		this.reconnectDelay = RECONNECT_DELAY;
 		this.status = 'connecting';
 		this.refresh();
-		this.openWS(false);
+		this.openWS();
 		this.startStatsRefresh();
 	}
 
@@ -98,7 +103,7 @@ class IndexerFeed {
 		this.stopReconnect();
 		this.stopPolling();
 		this.stopStatsRefresh();
-		this.pageSeq++;
+		this.pageFloor = this.pageSeq + 1;
 		this.abort?.abort();
 		this.abort = null;
 		if (this.ws) {
@@ -112,8 +117,7 @@ class IndexerFeed {
 
 	// --- WebSocket ---
 
-	/** `catchUp` refetches the newest page on open, for operations missed while disconnected. */
-	private openWS(catchUp: boolean) {
+	private openWS() {
 		try {
 			const wsUrl = indexerUrl().replace(/^http/, 'ws') + '/ws';
 			const ws = new WebSocket(wsUrl);
@@ -125,7 +129,7 @@ class IndexerFeed {
 				// A pending resync keeps the backoff until a fresh page lands, so a
 				// REST outage does not turn into a reconnect loop.
 				if (this.resyncBaseline === null) this.reconnectDelay = RECONNECT_DELAY;
-				if (catchUp) this.refresh();
+				this.refresh(); // Catch up on operations sent before this socket was registered.
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
@@ -140,6 +144,7 @@ class IndexerFeed {
 				if (msg.type === 'resync') {
 					// The server dropped operations it could not deliver in time.
 					this.resyncBaseline = new Set(this.operations.map((o) => o.userOpHash));
+					this.pageFloor = this.pageSeq + 1;
 					this.refresh();
 				} else if (typeof msg.userOpHash === 'string') {
 					this.addOperation(msg as UserOperation);
@@ -169,7 +174,7 @@ class IndexerFeed {
 		const delay = this.reconnectDelay;
 		this.reconnectDelay = Math.min(this.reconnectDelay * 2, MAX_RECONNECT_DELAY);
 		this.reconnectTimer = setTimeout(() => {
-			this.openWS(true);
+			this.openWS();
 		}, delay);
 	}
 
@@ -199,7 +204,7 @@ class IndexerFeed {
 
 	private async poll() {
 		const signal = this.abort?.signal;
-		const seq = this.pageSeq;
+		const seq = ++this.pageSeq;
 		try {
 			const apiUrl = indexerUrl() + '/api/operations';
 			const res = await fetch(`${apiUrl}?limit=20`, { signal });
@@ -210,7 +215,7 @@ class IndexerFeed {
 			this.pollFailures = 0;
 			this.startStatsRefresh(); // REST is alive — restart stats if stopped.
 			const body: { data: UserOperation[] } = await res.json();
-			if (seq === this.pageSeq) this.applyLatest(body.data);
+			if (seq >= this.pageFloor) this.applyLatest(body.data, seq);
 		} catch {
 			// Ignore AbortError from disconnect(); track real failures.
 			// Check the captured signal, not this.abort, to avoid races with
@@ -253,12 +258,12 @@ class IndexerFeed {
 		const seq = ++this.pageSeq;
 		const ws = this.ws;
 		const page = await this.fetchLatest();
-		if (seq !== this.pageSeq) return;
+		if (seq < this.pageFloor) return;
 		if (page === null) {
 			if (this.resyncBaseline !== null && ws !== null && ws === this.ws) ws.close();
 			return;
 		}
-		this.applyLatest(page);
+		this.applyLatest(page, seq);
 	}
 
 	/**
@@ -266,7 +271,7 @@ class IndexerFeed {
 	 * rows shown before the latest resync are replaced by the page, keeping
 	 * live rows that arrived after it and are newer than the page's oldest.
 	 */
-	private applyLatest(page: UserOperation[]) {
+	private applyLatest(page: UserOperation[], seq: number) {
 		const baseline = this.resyncBaseline;
 		if (baseline !== null) {
 			// Only rows newer than the page's oldest are provably contiguous with it.
@@ -284,6 +289,7 @@ class IndexerFeed {
 				this.addOperation(op);
 			}
 			this.resyncBaseline = null;
+			this.pageFloor = seq;
 			this.reconnectDelay = RECONNECT_DELAY;
 		}
 		for (const op of page) {
