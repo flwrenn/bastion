@@ -468,3 +468,29 @@ func TestReorgBetweenLogChunksMovingOperationIntegration(t *testing.T) {
 	}
 	assertMatchesChain(t, pool, chain, cfg.start)
 }
+
+// A faulty provider can return the same log twice. The copies are one
+// inclusion, not two forks: indexing must go on, storing and reporting it once.
+func TestDuplicateLogsFromProviderIndexOnceIntegration(t *testing.T) {
+	pool := reorgTestPool(t)
+	ctx := context.Background()
+	chain := newFakeChain(t)
+	chain.mineEmpty(99)
+	chain.appendBlock([]fakeTx{{hash: "tx", ops: []fakeOp{{hash: "op", success: true}}}})
+	chain.mu.Lock()
+	chain.duplicateLogs = true
+	chain.mu.Unlock()
+
+	cfg := chainServiceConfig{start: 99, batch: 500, window: 3}
+	service := newChainService(t, chain.serve(), pool, cfg)
+	var broadcasts broadcastLog
+	service.OnOperationsIndexed = broadcasts.record
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("pass with duplicated logs: %v", err)
+	}
+	assertMatchesChain(t, pool, chain, cfg.start)
+	want := canonicalEvents(chain.canonical(), 100, 100)["user_operations"]
+	if got := broadcasts.take(); !slices.Equal(got, want) {
+		t.Errorf("reports:\n  got:  %v\n  want: %v", got, want)
+	}
+}

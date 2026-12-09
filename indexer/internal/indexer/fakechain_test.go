@@ -74,6 +74,9 @@ type fakeChain struct {
 	// afterGetLogs runs with the lock released after eth_getLogs is answered,
 	// so a test can reorg the chain between two log chunks of one commit.
 	afterGetLogs func()
+	// duplicateLogs makes eth_getLogs return every log twice, like a faulty
+	// provider.
+	duplicateLogs bool
 
 	getLogsRanges [][2]uint64
 	blockFetches  int
@@ -228,6 +231,9 @@ func (c *fakeChain) answer(method string, params []json.RawMessage) (any, string
 		logs := []map[string]any{}
 		for n := from; n <= to && n < uint64(len(c.blocks)); n++ {
 			logs = append(logs, c.blocks[n].logs()...)
+		}
+		if c.duplicateLogs {
+			logs = append(logs, logs...)
 		}
 		return logs, ""
 
