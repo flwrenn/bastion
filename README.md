@@ -148,7 +148,7 @@ Required env vars:
 
 - `DATABASE_URL` — PostgreSQL DSN
 - `RPC_URL` — chain JSON-RPC endpoint
-- `INDEXER_START_BLOCK` — required on first run (no cursor) to define historical backfill start block
+- `INDEXER_START_BLOCK` — required on first run (no cursor) to define historical backfill start block. Keep it set on later runs: the rewind window is clamped to it, and without it a rewind can reach below the original start block
 
 Optional indexer env vars:
 
