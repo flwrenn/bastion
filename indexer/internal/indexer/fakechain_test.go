@@ -71,6 +71,9 @@ type fakeChain struct {
 	// beforeGetBlock runs with the lock released before a block is served,
 	// so a test can reorg the chain between eth_getLogs and the block fetch.
 	beforeGetBlock func()
+	// afterGetBlock runs with the lock released after a block is served, so
+	// a test can reorg the chain right after the indexer reads a header.
+	afterGetBlock func()
 	// afterGetLogs runs with the lock released after eth_getLogs is answered,
 	// so a test can reorg the chain between two log chunks of one commit.
 	afterGetLogs func()
@@ -181,6 +184,14 @@ func (c *fakeChain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if req.Method == "eth_getLogs" {
 		c.mu.Lock()
 		hook := c.afterGetLogs
+		c.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
+	if strings.HasPrefix(req.Method, "eth_getBlockBy") {
+		c.mu.Lock()
+		hook := c.afterGetBlock
 		c.mu.Unlock()
 		if hook != nil {
 			hook()
