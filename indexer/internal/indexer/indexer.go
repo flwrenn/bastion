@@ -604,11 +604,13 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 
 	// Filter out removed logs; group by topic0 so we can dispatch each to its
 	// specialized decoder and enrich UserOps in-memory before broadcast.
+	// A provider can return the same log twice; the copies are one event.
 	var (
 		activeUserOpLogs []rpcLog
 		activeDeployLogs []rpcLog
 		activeRevertLogs []rpcLog
 	)
+	seenLogs := make(map[string]struct{}, len(logs))
 	for i := range logs {
 		if logs[i].Removed {
 			continue
@@ -616,6 +618,11 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		if len(logs[i].Topics) == 0 {
 			continue
 		}
+		logKey := strings.ToLower(logs[i].BlockHash + "/" + logs[i].TransactionHash + "/" + logs[i].LogIndex)
+		if _, ok := seenLogs[logKey]; ok {
+			continue
+		}
+		seenLogs[logKey] = struct{}{}
 		switch strings.ToLower(logs[i].Topics[0]) {
 		case userOperationEventTopic:
 			activeUserOpLogs = append(activeUserOpLogs, logs[i])
@@ -698,8 +705,8 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 	}
 
 	// EntryPoint consumes the nonce, so a userOpHash appears at most once on a
-	// canonical chain. Seeing it twice means the logs came from two forks: the
-	// chain reorged between two eth_getLogs chunks.
+	// canonical chain. Seeing it in two distinct logs means they came from two
+	// forks: the chain reorged between two eth_getLogs chunks.
 	blockByOp := make(map[string]int64, len(operations))
 	for i := range operations {
 		key := string(operations[i].UserOpHash)
