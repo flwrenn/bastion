@@ -494,3 +494,52 @@ func TestDuplicateLogsFromProviderIndexOnceIntegration(t *testing.T) {
 		t.Errorf("reports:\n  got:  %v\n  want: %v", got, want)
 	}
 }
+
+// A fork re-includes an operation stored below the rewind window, and the
+// original chain returns right after the indexer reads the new block's header,
+// so the pass sees only orphan logs. The stored inclusion must survive: once
+// the original chain is scanned again, the rows must be its rows.
+func TestOrphanReinclusionKeepsInclusionBelowWindowIntegration(t *testing.T) {
+	pool := reorgTestPool(t)
+	ctx := context.Background()
+	chain := newFakeChain(t)
+	op := fakeOp{hash: "op", deployed: true, success: true}
+	chain.mineEmpty(2)
+	chain.appendBlock([]fakeTx{{hash: "tx-a", ops: []fakeOp{op}}})
+	chain.mineEmpty(4)
+
+	cfg := chainServiceConfig{start: 1, batch: 20, window: 2}
+	service := newChainService(t, chain.serve(), pool, cfg)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+
+	// Branch B forks at block 2 and re-includes op at block 8. The block 8
+	// header is the only one the next pass fetches; right after it is
+	// served, branch A comes back.
+	chain.mineEmpty(3)
+	branchA := chain.canonical()
+	chain.reorg(2, make([][]fakeTx, 5))
+	chain.appendBlock([]fakeTx{{hash: "tx-b", ops: []fakeOp{op}}})
+	chain.mineEmpty(2)
+	var once sync.Once
+	chain.mu.Lock()
+	chain.afterGetBlock = func() {
+		once.Do(func() {
+			chain.mu.Lock()
+			chain.blocks = branchA
+			chain.mu.Unlock()
+		})
+	}
+	chain.mu.Unlock()
+	_ = service.indexOnce(ctx)
+	chain.mu.Lock()
+	chain.afterGetBlock = nil
+	chain.mu.Unlock()
+
+	chain.mineEmpty(1)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("pass on branch A: %v", err)
+	}
+	assertMatchesChain(t, pool, chain, cfg.start)
+}
