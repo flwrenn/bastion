@@ -543,3 +543,45 @@ func TestOrphanReinclusionKeepsInclusionBelowWindowIntegration(t *testing.T) {
 	}
 	assertMatchesChain(t, pool, chain, cfg.start)
 }
+
+// With trimming on, a chain that shrinks below an inclusion deletes it. When
+// the same blocks come back, the inclusion is reported again, as I3 says.
+func TestInclusionReturningAfterTrimIsReportedAgainIntegration(t *testing.T) {
+	pool := reorgTestPool(t)
+	ctx := context.Background()
+	chain := newFakeChain(t)
+	chain.mineEmpty(99)
+	chain.appendBlock([]fakeTx{{hash: "tx", ops: []fakeOp{{hash: "op", success: true}}}})
+	chain.mineEmpty(2)
+	original := chain.canonical()
+
+	cfg := chainServiceConfig{start: 99, batch: 500, window: 3, trim: true}
+	service := newChainService(t, chain.serve(), pool, cfg)
+	var broadcasts broadcastLog
+	service.OnOperationsIndexed = broadcasts.record
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+	inclusion := canonicalEvents(original, 100, 100)["user_operations"]
+	if got := broadcasts.take(); !slices.Equal(got, inclusion) {
+		t.Fatalf("first reports:\n  got:  %v\n  want: %v", got, inclusion)
+	}
+
+	chain.reorg(99, nil)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("pass after the chain shrank: %v", err)
+	}
+	assertMatchesChain(t, pool, chain, cfg.start)
+
+	chain.mu.Lock()
+	chain.blocks = original
+	chain.mu.Unlock()
+	chain.mineEmpty(1)
+	if err := service.indexOnce(ctx); err != nil {
+		t.Fatalf("pass after the blocks came back: %v", err)
+	}
+	if got := broadcasts.take(); !slices.Equal(got, inclusion) {
+		t.Errorf("reports after the blocks came back:\n  got:  %v\n  want: %v", got, inclusion)
+	}
+	assertMatchesChain(t, pool, chain, cfg.start)
+}
