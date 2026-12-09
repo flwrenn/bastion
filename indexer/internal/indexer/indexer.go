@@ -717,6 +717,29 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		blockByOp[key] = operations[i].BlockNumber
 	}
 
+	// A userOp stored below fromBlock and logged again here proves the fork
+	// reaches at least that deep, so the commit rescans from the stored block.
+	// Otherwise an orphan read mid-scan could delete a canonical row that no
+	// later rewind reaches.
+	if len(operations) > 0 {
+		hashes := make([][]byte, len(operations))
+		for i := range operations {
+			hashes[i] = operations[i].UserOpHash
+		}
+		lowest, found, err := db.LowestStoredBlockBelow(ctx, s.pool, hashes, fromBlock)
+		if err != nil {
+			return err
+		}
+		if found && s.cfg.HasStartBlock && lowest < s.cfg.StartBlock {
+			lowest = s.cfg.StartBlock
+		}
+		if found && lowest < fromBlock {
+			slog.Warn("re-included userOp is stored below the rescan; rescanning from its block",
+				"from", fromBlock, "to", toBlock, "rescan_from", lowest)
+			return s.indexRange(ctx, lowest, toBlock)
+		}
+	}
+
 	deployments := make([]db.AccountDeployment, 0, len(activeDeployLogs))
 	for i := range activeDeployLogs {
 		log := activeDeployLogs[i]
