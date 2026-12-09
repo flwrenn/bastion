@@ -71,6 +71,7 @@ type rpcLog struct {
 	Data            string   `json:"data"`
 	TransactionHash string   `json:"transactionHash"`
 	BlockNumber     string   `json:"blockNumber"`
+	BlockHash       string   `json:"blockHash"`
 	LogIndex        string   `json:"logIndex"`
 	Removed         bool     `json:"removed"`
 }
@@ -82,6 +83,7 @@ type rpcTransaction struct {
 
 type rpcBlock struct {
 	Number    string `json:"number"`
+	Hash      string `json:"hash"`
 	Timestamp string `json:"timestamp"`
 }
 

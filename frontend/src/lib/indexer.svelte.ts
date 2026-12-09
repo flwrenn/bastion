@@ -73,6 +73,19 @@ class IndexerFeed {
 	private pollFailures = 0;
 	private statsFailures = 0;
 	private reconnectDelay = RECONNECT_DELAY;
+	/**
+	 * Rows shown when the latest resync arrived; null when no resync is
+	 * pending. A hole may sit after any of them, so the next fresh REST page
+	 * replaces them.
+	 */
+	private resyncBaseline: Set<string> | null = null;
+	/** Number of the latest REST page request. */
+	private pageSeq = 0;
+	/**
+	 * Pages from requests numbered below this are dropped: they began before a
+	 * disconnect, the latest resync, or the page that repaired it.
+	 */
+	private pageFloor = 0;
 
 	/** Open the WebSocket connection and load initial data from REST. */
 	connect() {
@@ -80,7 +93,7 @@ class IndexerFeed {
 		this.abort = new AbortController();
 		this.reconnectDelay = RECONNECT_DELAY;
 		this.status = 'connecting';
-		this.loadInitial();
+		this.refresh();
 		this.openWS();
 		this.startStatsRefresh();
 	}
@@ -90,6 +103,7 @@ class IndexerFeed {
 		this.stopReconnect();
 		this.stopPolling();
 		this.stopStatsRefresh();
+		this.pageFloor = this.pageSeq + 1;
 		this.abort?.abort();
 		this.abort = null;
 		if (this.ws) {
@@ -110,17 +124,30 @@ class IndexerFeed {
 
 			ws.onopen = () => {
 				this.status = 'connected';
-				this.reconnectDelay = RECONNECT_DELAY;
 				this.stopPolling();
 				this.startStatsRefresh(); // Restart stats if stopped during outage.
+				// A pending resync keeps the backoff until a fresh page lands, so a
+				// REST outage does not turn into a reconnect loop.
+				if (this.resyncBaseline === null) this.reconnectDelay = RECONNECT_DELAY;
+				this.refresh(); // Catch up on operations sent before this socket was registered.
 			};
 
 			ws.onmessage = (e: MessageEvent) => {
+				let parsed: unknown;
 				try {
-					const op: UserOperation = JSON.parse(e.data as string);
-					this.addOperation(op);
+					parsed = JSON.parse(e.data as string);
 				} catch {
-					// Ignore malformed messages.
+					return; // Ignore malformed messages.
+				}
+				if (typeof parsed !== 'object' || parsed === null) return;
+				const msg = parsed as Partial<UserOperation> & { type?: string };
+				if (msg.type === 'resync') {
+					// The server dropped operations it could not deliver in time.
+					this.resyncBaseline = new Set(this.operations.map((o) => o.userOpHash));
+					this.pageFloor = this.pageSeq + 1;
+					this.refresh();
+				} else if (typeof msg.userOpHash === 'string') {
+					this.addOperation(msg as UserOperation);
 				}
 			};
 
@@ -177,6 +204,7 @@ class IndexerFeed {
 
 	private async poll() {
 		const signal = this.abort?.signal;
+		const seq = ++this.pageSeq;
 		try {
 			const apiUrl = indexerUrl() + '/api/operations';
 			const res = await fetch(`${apiUrl}?limit=20`, { signal });
@@ -187,10 +215,7 @@ class IndexerFeed {
 			this.pollFailures = 0;
 			this.startStatsRefresh(); // REST is alive — restart stats if stopped.
 			const body: { data: UserOperation[] } = await res.json();
-			// REST returns newest first; reverse so addOperation prepends correctly.
-			for (const op of body.data.reverse()) {
-				this.addOperation(op);
-			}
+			if (seq >= this.pageFloor) this.applyLatest(body.data, seq);
 		} catch {
 			// Ignore AbortError from disconnect(); track real failures.
 			// Check the captured signal, not this.abort, to avoid races with
@@ -211,20 +236,64 @@ class IndexerFeed {
 		}
 	}
 
-	/** Load the most recent operations from the REST API (initial page load). */
-	private async loadInitial() {
+	/** Fetch the most recent operations from the REST API, or null if the request fails. */
+	private async fetchLatest(): Promise<UserOperation[] | null> {
 		const signal = this.abort?.signal;
 		try {
-			const apiUrl = indexerUrl() + '/api/operations';
-			const res = await fetch(`${apiUrl}?limit=50`, { signal });
-			if (!res.ok) return;
+			const res = await fetch(`${indexerUrl()}/api/operations?limit=50`, { signal });
+			if (!res.ok) return null;
 			const body: { data: UserOperation[] } = await res.json();
-			// REST returns newest first — add in reverse so newest ends up at index 0.
-			for (const op of body.data.reverse()) {
+			return body.data;
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Load the newest page on connect, on reconnect, and on a resync message.
+	 * If REST fails during a resync, closing the socket hands recovery to the
+	 * polling and reconnect path.
+	 */
+	private async refresh() {
+		const seq = ++this.pageSeq;
+		const ws = this.ws;
+		const page = await this.fetchLatest();
+		if (seq < this.pageFloor) return;
+		if (page === null) {
+			if (this.resyncBaseline !== null && ws !== null && ws === this.ws) ws.close();
+			return;
+		}
+		this.applyLatest(page, seq);
+	}
+
+	/**
+	 * Merge a page of the newest operations. While a resync is pending, the
+	 * rows shown before the latest resync are replaced by the page, keeping
+	 * live rows that arrived after it and are newer than the page's oldest.
+	 */
+	private applyLatest(page: UserOperation[], seq: number) {
+		const baseline = this.resyncBaseline;
+		if (baseline !== null) {
+			// Only rows newer than the page's oldest are provably contiguous with it.
+			const oldest = page.at(-1);
+			const arrived = this.operations.filter(
+				(o) =>
+					!baseline.has(o.userOpHash) &&
+					(oldest === undefined ||
+						o.blockNumber > oldest.blockNumber ||
+						(o.blockNumber === oldest.blockNumber && o.logIndex > oldest.logIndex))
+			);
+			this.operations = [];
+			this.seenHashes = new Set();
+			for (const op of arrived) {
 				this.addOperation(op);
 			}
-		} catch {
-			// Will be populated by WS or polling.
+			this.resyncBaseline = null;
+			this.pageFloor = seq;
+			this.reconnectDelay = RECONNECT_DELAY;
+		}
+		for (const op of page) {
+			this.addOperation(op);
 		}
 	}
 
@@ -272,10 +341,22 @@ class IndexerFeed {
 
 	// --- shared ---
 
+	/**
+	 * Insert newest-first by chain position. REST pages and live messages
+	 * interleave (initial load, resync, polling), so arrival order is not
+	 * chain order.
+	 */
 	private addOperation(op: UserOperation) {
 		if (this.seenHashes.has(op.userOpHash)) return;
 		this.seenHashes.add(op.userOpHash);
-		this.operations = [op, ...this.operations].slice(0, MAX_OPERATIONS);
+		const at = this.operations.findIndex(
+			(o) =>
+				o.blockNumber < op.blockNumber ||
+				(o.blockNumber === op.blockNumber && o.logIndex < op.logIndex)
+		);
+		const next = [...this.operations];
+		next.splice(at === -1 ? next.length : at, 0, op);
+		this.operations = next.slice(0, MAX_OPERATIONS);
 		// Trim the dedup set to avoid unbounded growth.
 		if (this.seenHashes.size > MAX_OPERATIONS * 2) {
 			const keep = this.operations.map((o) => o.userOpHash);

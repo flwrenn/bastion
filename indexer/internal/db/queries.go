@@ -16,9 +16,15 @@ type ListParams struct {
 	Offset int
 }
 
+// MaxListOffset bounds how deep OFFSET pagination may go, since Postgres
+// scans and discards every skipped row.
+const MaxListOffset = 10000
+
 // ClampListParams normalises pagination values to safe defaults.
 // It is exported so the API handler can clamp before calling ListOperations
-// and echo the effective values in the response.
+// and echo the effective values in the response. Offsets above
+// MaxListOffset are left alone: clamping them would return a page the
+// caller did not ask for, so the handler rejects them instead.
 func ClampListParams(p *ListParams) {
 	if p.Limit <= 0 {
 		p.Limit = 20
@@ -28,9 +34,6 @@ func ClampListParams(p *ListParams) {
 	}
 	if p.Offset < 0 {
 		p.Offset = 0
-	}
-	if p.Offset > 10000 {
-		p.Offset = 10000
 	}
 }
 
@@ -42,39 +45,34 @@ func ListOperations(ctx context.Context, pool *pgxpool.Pool, p ListParams) ([]Us
 	}
 	ClampListParams(&p)
 
-	const selectCols = `
-		uo.id, uo.user_op_hash, uo.sender, uo.paymaster, uo.target, uo.calldata,
-		uo.nonce, uo.success, uo.actual_gas_cost, uo.actual_gas_used,
-		uo.tx_hash, uo.block_number, uo.block_timestamp, uo.log_index,
-		(ad.user_op_hash IS NOT NULL) AS account_deployed,
-		ur.revert_reason,
-		count(*) OVER() AS total
-	`
-	const joinClause = `
-		FROM user_operations uo
-		LEFT JOIN account_deployments      ad ON ad.user_op_hash = uo.user_op_hash
-		LEFT JOIN user_operation_reverts   ur ON ur.user_op_hash = uo.user_op_hash
-	`
-
-	var rows pgx.Rows
-	var err error
-
+	// The count runs in its own subquery and the page is LEFT JOINed onto
+	// it, so an empty page still returns one row carrying the total, and
+	// both come from the same statement snapshot.
+	where, args := "", []any{}
 	if p.Sender != nil {
-		rows, err = pool.Query(ctx,
-			`SELECT `+selectCols+joinClause+`
-			 WHERE uo.sender = $1
-			 ORDER BY uo.block_number DESC, uo.log_index DESC
-			 LIMIT $2 OFFSET $3`,
-			p.Sender, p.Limit, p.Offset,
-		)
-	} else {
-		rows, err = pool.Query(ctx,
-			`SELECT `+selectCols+joinClause+`
-			 ORDER BY uo.block_number DESC, uo.log_index DESC
-			 LIMIT $1 OFFSET $2`,
-			p.Limit, p.Offset,
-		)
+		where, args = "WHERE uo.sender = $1", append(args, p.Sender)
 	}
+	query := fmt.Sprintf(`
+		WITH page AS (
+			SELECT uo.id, uo.user_op_hash, uo.sender, uo.paymaster, uo.target, uo.calldata,
+			       uo.nonce, uo.success, uo.actual_gas_cost, uo.actual_gas_used,
+			       uo.tx_hash, uo.block_number, uo.block_timestamp, uo.log_index,
+			       (ad.user_op_hash IS NOT NULL) AS account_deployed,
+			       ur.revert_reason
+			FROM user_operations uo
+			LEFT JOIN account_deployments      ad ON ad.user_op_hash = uo.user_op_hash
+			LEFT JOIN user_operation_reverts   ur ON ur.user_op_hash = uo.user_op_hash
+			%[1]s
+			ORDER BY uo.block_number DESC, uo.log_index DESC
+			LIMIT $%[2]d OFFSET $%[3]d
+		)
+		SELECT page.*, t.total
+		FROM (SELECT count(*) AS total FROM user_operations uo %[1]s) t
+		LEFT JOIN page ON true
+		ORDER BY page.block_number DESC, page.log_index DESC`,
+		where, len(args)+1, len(args)+2)
+
+	rows, err := pool.Query(ctx, query, append(args, p.Limit, p.Offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query operations: %w", err)
 	}
@@ -83,6 +81,15 @@ func ListOperations(ctx context.Context, pool *pgxpool.Pool, p ListParams) ([]Us
 	var total int64
 	var ops []UserOperation
 	for rows.Next() {
+		if rows.RawValues()[0] == nil {
+			// Empty page: every page column is NULL; keep only the total.
+			dest := make([]any, len(rows.FieldDescriptions()))
+			dest[len(dest)-1] = &total
+			if err := rows.Scan(dest...); err != nil {
+				return nil, 0, fmt.Errorf("scan total: %w", err)
+			}
+			continue
+		}
 		var op UserOperation
 		var revertReason []byte // nullable
 		if err := rows.Scan(

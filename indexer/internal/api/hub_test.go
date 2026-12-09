@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,71 +56,30 @@ func TestBroadcastEmptyOps(t *testing.T) {
 	hub.Broadcast([]db.UserOperation{})
 }
 
-func TestBroadcastDelivered(t *testing.T) {
-	t.Parallel()
-
-	hub := NewHub()
-	client := &wsClient{send: make(chan []byte, clientSendBuffer)}
-	hub.mu.Lock()
-	hub.clients[client] = struct{}{}
-	hub.mu.Unlock()
-
-	hub.Broadcast([]db.UserOperation{testOp()})
-
-	select {
-	case msg := <-client.send:
-		var resp operationResponse
-		if err := json.Unmarshal(msg, &resp); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if resp.Sender != "0x"+testAddr {
-			t.Fatalf("sender = %q, want 0x%s", resp.Sender, testAddr)
-		}
-		if resp.Nonce != "42" {
-			t.Fatalf("nonce = %q, want 42", resp.Nonce)
-		}
-	default:
-		t.Fatal("expected message on client send channel")
-	}
-}
-
-func TestBroadcastDropsSlowClient(t *testing.T) {
-	t.Parallel()
-
-	hub := NewHub()
-	slow := &wsClient{send: make(chan []byte)} // unbuffered = always full
-	hub.mu.Lock()
-	hub.clients[slow] = struct{}{}
-	hub.mu.Unlock()
-
-	hub.Broadcast([]db.UserOperation{testOp()})
-
-	hub.mu.Lock()
-	_, exists := hub.clients[slow]
-	hub.mu.Unlock()
-
-	if exists {
-		t.Fatal("expected slow client to be removed")
-	}
-}
-
 func TestShutdownClosesClients(t *testing.T) {
 	t.Parallel()
 
 	hub := NewHub()
-	c := &wsClient{send: make(chan []byte, clientSendBuffer)}
-	hub.mu.Lock()
-	hub.clients[c] = struct{}{}
-	hub.mu.Unlock()
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):]+"/ws", nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow()
+	waitForClients(t, hub, 1, 2*time.Second)
 
 	hub.Shutdown()
 
-	// send channel should be closed.
-	_, ok := <-c.send
-	if ok {
-		t.Fatal("expected send channel to be closed")
+	readCtx, readCancel := context.WithTimeout(ctx, time.Second)
+	defer readCancel()
+	if _, _, err := conn.Read(readCtx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read after Shutdown = %v, want the connection closed", err)
 	}
-
 	hub.mu.Lock()
 	count := len(hub.clients)
 	hub.mu.Unlock()
@@ -205,6 +168,12 @@ func TestServeWSEndToEnd(t *testing.T) {
 	if resp.BlockNumber != 100 {
 		t.Fatalf("blockNumber = %d, want 100", resp.BlockNumber)
 	}
+	if resp.Sender != "0x"+testAddr {
+		t.Fatalf("sender = %q, want 0x%s", resp.Sender, testAddr)
+	}
+	if resp.Nonce != "42" {
+		t.Fatalf("nonce = %q, want 42", resp.Nonce)
+	}
 }
 
 func TestServeWSMultipleMessages(t *testing.T) {
@@ -256,4 +225,259 @@ func TestServeWSMultipleMessages(t *testing.T) {
 // for the shutdown rejection test.
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.ServeWS(w, r)
+}
+
+// A 130-op bundle used to force-close every connected client: Broadcast
+// filled the 128-slot buffer faster than the writer could drain it.
+func TestServeWSDeliversBurstLargerThanSendBuffer(t *testing.T) {
+	t.Parallel()
+
+	hub := NewHub()
+	defer hub.Shutdown()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws", hub.ServeWS)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):]+"/ws", nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow()
+
+	waitForClients(t, hub, 1, 2*time.Second)
+
+	const burst = 130
+	ops := make([]db.UserOperation, burst)
+	for i := range ops {
+		ops[i] = testOp()
+		ops[i].Nonce = strconv.Itoa(i)
+	}
+	hub.Broadcast(ops)
+
+	for i := range burst {
+		_, msg, err := conn.Read(ctx)
+		if err != nil {
+			hub.mu.Lock()
+			n := len(hub.clients)
+			hub.mu.Unlock()
+			t.Fatalf("received %d of %d messages; read: %v; clients now=%d", i, burst, err, n)
+		}
+		var resp operationResponse
+		if err := json.Unmarshal(msg, &resp); err != nil {
+			t.Fatalf("unmarshal message %d: %v", i, err)
+		}
+		if want := strconv.Itoa(i); resp.Nonce != want {
+			t.Fatalf("message %d nonce = %q, want %q", i, resp.Nonce, want)
+		}
+	}
+}
+
+// dialStalled connects a client that never reads and advertises a tiny
+// receive window, so the server's writes to it back up almost at once.
+func dialStalled(ctx context.Context, t *testing.T, wsURL string) *websocket.Conn {
+	t.Helper()
+	httpClient := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err == nil {
+				_ = c.(*net.TCPConn).SetReadBuffer(4096)
+			}
+			return c, err
+		},
+	}}
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPClient: httpClient})
+	if err != nil {
+		t.Fatalf("dial stalled client: %v", err)
+	}
+	return conn
+}
+
+// Broadcast runs on the indexing loop, so a client that stops reading must
+// never hold it up, and healthy clients must keep receiving in order.
+func TestBroadcastNotBlockedByStalledClient(t *testing.T) {
+	t.Parallel()
+
+	hub := NewHub()
+	defer hub.Shutdown()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws", hub.ServeWS)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	wsURL := "ws" + srv.URL[len("http"):] + "/ws"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	stalled := dialStalled(ctx, t, wsURL)
+	defer stalled.CloseNow()
+	waitForClients(t, hub, 1, 2*time.Second)
+
+	// Twenty healthy clients reproduce the old failure: Broadcast was still
+	// walking the client list when the stalled client's goroutine began
+	// closing it, so Broadcast's CloseNow waited out the write timeout.
+	const healthyClients, batches, perBatch = 20, 40, 100
+	received := make(chan error, healthyClients)
+	progress := make([]atomic.Int64, healthyClients)
+	for c := range healthyClients {
+		healthy, _, err := websocket.Dial(ctx, wsURL, nil)
+		if err != nil {
+			t.Fatalf("dial healthy client: %v", err)
+		}
+		defer healthy.CloseNow()
+		go func() {
+			for i := range batches * perBatch {
+				_, msg, err := healthy.Read(ctx)
+				if err != nil {
+					received <- fmt.Errorf("healthy client read %d of %d: %w", i, batches*perBatch, err)
+					return
+				}
+				var resp operationResponse
+				if err := json.Unmarshal(msg, &resp); err != nil {
+					received <- fmt.Errorf("unmarshal message %d: %w", i, err)
+					return
+				}
+				if want := strconv.Itoa(i); resp.Nonce != want {
+					received <- fmt.Errorf("message %d nonce = %q, want %q", i, resp.Nonce, want)
+					return
+				}
+				progress[c].Store(int64(i + 1))
+			}
+			received <- nil
+		}()
+	}
+	waitForClients(t, hub, healthyClients+1, 2*time.Second)
+
+	// Pace batches on the slowest healthy reader so none falls a whole
+	// queue behind; the stalled client gets no such courtesy.
+	caughtUp := func(n int64) bool {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			lowest := n
+			for i := range progress {
+				lowest = min(lowest, progress[i].Load())
+			}
+			if lowest >= n {
+				return true
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return false
+	}
+
+	var slowest time.Duration
+	for b := range batches {
+		if b >= 2 && !caughtUp(int64((b-1)*perBatch)) {
+			break // a healthy reader is stuck; its error is reported below
+		}
+		ops := make([]db.UserOperation, perBatch)
+		for i := range ops {
+			ops[i] = testOp()
+			ops[i].Nonce = strconv.Itoa(b*perBatch + i)
+		}
+		start := time.Now()
+		hub.Broadcast(ops)
+		slowest = max(slowest, time.Since(start))
+	}
+	if slowest > time.Second {
+		t.Errorf("slowest Broadcast took %v; a stalled client blocked the caller", slowest)
+	}
+	for range healthyClients {
+		if err := <-received; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A client that stops reading is dropped once a write to it times out.
+// Linux autotunes socket buffers to several MB, so the test keeps sending
+// large messages until the stalled socket is full instead of a fixed amount.
+func TestStalledClientDroppedAfterWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	hub := NewHub()
+	defer hub.Shutdown()
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	stalled := dialStalled(ctx, t, "ws"+srv.URL[len("http"):]+"/ws")
+	defer stalled.CloseNow()
+	waitForClients(t, hub, 1, 2*time.Second)
+
+	ops := make([]db.UserOperation, 100)
+	for i := range ops {
+		ops[i] = testOp()
+		ops[i].Calldata = make([]byte, 8<<10)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		hub.mu.Lock()
+		n := len(hub.clients)
+		hub.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stalled client still connected after 30s of broadcasts")
+		}
+		hub.Broadcast(ops)
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A burst bigger than the per-client queue is replaced by one resync
+// message; the client stays connected and keeps receiving later batches.
+func TestServeWSResyncsWhenBurstExceedsQueue(t *testing.T) {
+	t.Parallel()
+
+	hub := NewHub()
+	defer hub.Shutdown()
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):]+"/ws", nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow()
+	waitForClients(t, hub, 1, 2*time.Second)
+
+	burst := make([]db.UserOperation, maxPending+1)
+	for i := range burst {
+		burst[i] = testOp()
+	}
+	hub.Broadcast(burst)
+	after := testOp()
+	after.Nonce = "after"
+	hub.Broadcast([]db.UserOperation{after})
+
+	_, msg, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read resync: %v", err)
+	}
+	if string(msg) != `{"type":"resync"}` {
+		t.Fatalf("first message = %s, want the resync message", msg)
+	}
+	_, msg, err = conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read after resync: %v", err)
+	}
+	var resp operationResponse
+	if err := json.Unmarshal(msg, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Nonce != "after" {
+		t.Fatalf("message after resync has nonce %q, want %q", resp.Nonce, "after")
+	}
 }

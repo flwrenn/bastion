@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
 import {BaseAccount} from "@account-abstraction/contracts/core/BaseAccount.sol";
@@ -25,6 +25,12 @@ contract SmartAccount is BaseAccount, Initializable {
     /// @notice The EOA that owns this account and can sign UserOperations.
     address public owner;
 
+    /// @notice Incremented by every ownership transfer. Packed into `owner`'s slot.
+    ///         Session keys are stored per epoch, so a transfer leaves every key
+    ///         registered under a previous owner unreachable in O(1). There is no key
+    ///         list to iterate, so planting many keys cannot make rotation run out of gas.
+    uint96 public ownerEpoch;
+
     /// @notice The canonical EntryPoint v0.7 contract. Set once at construction
     ///         and shared across all proxies (lives in the implementation, not storage).
     IEntryPoint private immutable _ENTRY_POINT;
@@ -37,8 +43,8 @@ contract SmartAccount is BaseAccount, Initializable {
         uint48 validUntil;
     }
 
-    /// @notice Registered session keys. A key with `validUntil == 0` is not registered.
-    mapping(address => SessionKeyData) public sessionKeys;
+    /// @notice Session keys by owner epoch. A key with `validUntil == 0` is not registered.
+    mapping(uint256 epoch => mapping(address key => SessionKeyData)) private _sessionKeys;
 
     // ───────────────────────────── Events ──────────────────────────────
 
@@ -50,6 +56,9 @@ contract SmartAccount is BaseAccount, Initializable {
     /// @notice Emitted when the owner revokes a session key (exam spec name).
     event SessionKeyRevoked(address indexed key);
 
+    /// @notice Emitted when ownership of the account is transferred.
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+
     // ───────────────────────────── Errors ──────────────────────────────
 
     error InvalidEntryPoint();
@@ -58,6 +67,7 @@ contract SmartAccount is BaseAccount, Initializable {
     error SessionKeyAlreadyRegistered(address key);
     error SessionKeyNotRegistered(address key);
     error InvalidSessionKeyParams();
+    error InvalidNewOwner();
 
     // ───────────────────────────── Modifiers ───────────────────────────
 
@@ -154,11 +164,12 @@ contract SmartAccount is BaseAccount, Initializable {
         ) {
             revert InvalidSessionKeyParams();
         }
-        if (sessionKeys[key].validUntil != 0) {
+        mapping(address => SessionKeyData) storage keys = _currentSessionKeys();
+        if (keys[key].validUntil != 0) {
             revert SessionKeyAlreadyRegistered(key);
         }
 
-        sessionKeys[key] = SessionKeyData({
+        keys[key] = SessionKeyData({
             allowedTarget: allowedTarget,
             allowedSelector: allowedSelector,
             validAfter: validAfter,
@@ -173,12 +184,53 @@ contract SmartAccount is BaseAccount, Initializable {
     ///         registerSessionKey — session keys cannot reach this function.
     /// @param key The session key address to revoke.
     function revokeSessionKey(address key) external onlyOwnerOrEntryPoint {
-        if (sessionKeys[key].validUntil == 0) {
+        mapping(address => SessionKeyData) storage keys = _currentSessionKeys();
+        if (keys[key].validUntil == 0) {
             revert SessionKeyNotRegistered(key);
         }
 
-        delete sessionKeys[key];
+        delete keys[key];
         emit SessionKeyRevoked(key);
+    }
+
+    /// @notice Returns a session key's configuration under the current owner.
+    ///         All fields are zero if the key is not registered, including keys
+    ///         registered before the latest ownership transfer.
+    /// @param key The session key address.
+    /// @return allowedTarget   The contract this key may call.
+    /// @return allowedSelector The function selector this key may invoke.
+    /// @return validAfter      Timestamp after which the key is active.
+    /// @return validUntil      Timestamp after which the key expires (0 = not registered).
+    function sessionKeys(address key)
+        external
+        view
+        returns (address allowedTarget, bytes4 allowedSelector, uint48 validAfter, uint48 validUntil)
+    {
+        SessionKeyData storage sk = _currentSessionKeys()[key];
+        return (sk.allowedTarget, sk.allowedSelector, sk.validAfter, sk.validUntil);
+    }
+
+    // ──────────────────────────── Ownership ────────────────────────────
+
+    /// @notice Transfer ownership of this account to a new EOA and revoke every
+    ///         session key. Callable by the current owner directly or via the
+    ///         EntryPoint (owner-signed UserOp). Revoking all keys is what makes
+    ///         rotation cut a compromised owner's authority: otherwise a key planted
+    ///         with the old owner key would keep working, and keys can't be listed
+    ///         on-chain for the new owner to find and revoke one by one.
+    ///         Session keys cannot reach this function — same rationale as
+    ///         registerSessionKey: a self-call via execute has msg.sender =
+    ///         address(this), which fails the modifier.
+    /// @dev    Note: SmartAccountFactory.getAddress(owner, salt) derives the
+    ///         counterfactual address from the INITIAL owner — after a transfer,
+    ///         the factory mapping no longer corresponds to the current owner.
+    /// @param newOwner The EOA that will own this account. Must not be address(0).
+    function transferOwnership(address newOwner) external onlyOwnerOrEntryPoint {
+        if (newOwner == address(0)) revert InvalidNewOwner();
+        address previousOwner = owner;
+        owner = newOwner;
+        ownerEpoch++;
+        emit OwnershipTransferred(previousOwner, newOwner);
     }
 
     // ──────────────────────────── Execution ────────────────────────────
@@ -233,6 +285,9 @@ contract SmartAccount is BaseAccount, Initializable {
     ///         [132:136] — inner function selector (first 4 bytes of data)
     ///
     ///         Security invariants:
+    ///         - The target word must be a clean address (upper 12 bytes zero), as
+    ///           Solidity's decoder requires. Otherwise validation would pass ops
+    ///           that execute() reverts on.
     ///         - Offset must equal 0x60 (canonical ABI encoding). Non-canonical offsets
     ///           would let an attacker place the allowed selector where we check while
     ///           encoding a different selector where Solidity actually decodes.
@@ -245,7 +300,7 @@ contract SmartAccount is BaseAccount, Initializable {
     /// @param callData The full userOp.callData.
     /// @return validationData Packed (sigFailed, validUntil, validAfter) or SIG_VALIDATION_FAILED.
     function _validateSessionKey(address signer, bytes calldata callData) internal view returns (uint256) {
-        SessionKeyData storage sk = sessionKeys[signer];
+        SessionKeyData storage sk = _currentSessionKeys()[signer];
 
         if (sk.validUntil == 0) {
             return SIG_VALIDATION_FAILED;
@@ -258,9 +313,9 @@ contract SmartAccount is BaseAccount, Initializable {
             return SIG_VALIDATION_FAILED;
         }
 
-        address target = address(bytes20(callData[16:36]));
-
-        if (target != sk.allowedTarget) {
+        // Whole-word compare: dirty upper 12 bytes pass a bytes20 slice but make
+        // execute()'s ABI decoder revert, burning the op's gas after validation.
+        if (bytes32(callData[4:36]) != bytes32(uint256(uint160(sk.allowedTarget)))) {
             return SIG_VALIDATION_FAILED;
         }
 
@@ -287,6 +342,10 @@ contract SmartAccount is BaseAccount, Initializable {
         }
 
         return _packValidationData(false, sk.validUntil, sk.validAfter);
+    }
+
+    function _currentSessionKeys() internal view returns (mapping(address => SessionKeyData) storage) {
+        return _sessionKeys[ownerEpoch];
     }
 
     function _checkOwnerOrEntryPoint() internal view {

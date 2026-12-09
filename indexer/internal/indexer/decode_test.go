@@ -2,8 +2,10 @@ package indexer
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"testing"
 )
 
@@ -377,4 +379,170 @@ func encodeBytes(value []byte) []byte {
 		padded = append(padded, 0)
 	}
 	return append(lengthWord, padded...)
+}
+
+// Offsets and lengths inside calldata and log data are attacker-controlled
+// uint256 words. Every value near math.MaxInt must be rejected, not panic.
+func TestDecodersRejectOverflowingOffsetsAndLengths(t *testing.T) {
+	t.Parallel()
+
+	target := mustAddressBytes("00000000000000000000000000000000000000aa")
+	sender := mustAddressBytes("0000000000000000000000000000000000000001")
+	inner := []byte{0xde, 0xad}
+	executeCallData := buildExecuteCallData(target, inner)
+	handleOps := buildHandleOpsInput(sender, 1, executeCallData)
+
+	const (
+		tupleAt                = 4 + 2*32 + 2*32 // selector, handleOps head, ops length, op[0] offset
+		userOpCallDataOffsetAt = tupleAt + 3*32
+	)
+	userOpCallDataLenAt := tupleAt + int(wordValue(handleOps, userOpCallDataOffsetAt))
+	executeArgsAt := userOpCallDataLenAt + 32 + 4
+	executeBytesOffsetAt := executeArgsAt + 2*32
+	executeBytesLenAt := executeArgsAt + int(wordValue(handleOps, executeBytesOffsetAt))
+	if got := wordValue(handleOps, userOpCallDataLenAt); got != uint64(len(executeCallData)) {
+		t.Fatalf("fixture layout: userOp callData length word = %d, want %d", got, len(executeCallData))
+	}
+	if got := wordValue(handleOps, executeBytesLenAt); got != uint64(len(inner)) {
+		t.Fatalf("fixture layout: execute bytes length word = %d, want %d", got, len(inner))
+	}
+
+	handleOpsCases := []struct {
+		name string
+		at   int
+		// An undecodable execute payload drops that op's target and calldata;
+		// a malformed PackedUserOperation makes the whole input undecodable.
+		wantErr bool
+	}{
+		{"userOp callData offset", userOpCallDataOffsetAt, true},
+		{"userOp callData length", userOpCallDataLenAt, true},
+		{"execute bytes offset", executeBytesOffsetAt, false},
+		{"execute bytes length", executeBytesLenAt, false},
+	}
+	for _, tc := range handleOpsCases {
+		t.Run("handleOps "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, v := range overflowingWords(len(handleOps)) {
+				input := bytes.Clone(handleOps)
+				copy(input[tc.at:], uintWord(v))
+
+				var (
+					calls []operationCall
+					err   error
+				)
+				if !returnsWithoutPanic(t, v, func() { calls, err = decodeHandleOpsInput(input) }) {
+					return
+				}
+				if tc.wantErr && err == nil {
+					t.Fatalf("word %d: expected error, got %d calls", v, len(calls))
+				}
+				if !tc.wantErr && (err != nil || len(calls) != 0) {
+					t.Fatalf("word %d: expected op skipped without error, got %d calls, err %v", v, len(calls), err)
+				}
+			}
+		})
+	}
+
+	revertData := uintWord(1)
+	revertData = append(revertData, uintWord(64)...)
+	revertData = append(revertData, encodeBytes([]byte("boom"))...)
+	revertCases := []struct {
+		name string
+		at   int
+	}{
+		{"offset", 32},
+		{"length", 64},
+	}
+	for _, tc := range revertCases {
+		t.Run("revertReason "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, v := range overflowingWords(len(revertData)) {
+				data := bytes.Clone(revertData)
+				copy(data[tc.at:], uintWord(v))
+				log := rpcLog{
+					Topics: []string{
+						userOperationRevertReasonTopic,
+						"0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+						"0x0000000000000000000000002222222222222222222222222222222222222222",
+					},
+					Data:            "0x" + hex.EncodeToString(data),
+					TransactionHash: "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+					BlockNumber:     "0x1",
+					LogIndex:        "0x0",
+				}
+
+				var err error
+				if !returnsWithoutPanic(t, v, func() { _, err = decodeUserOperationRevertReasonLog(log) }) {
+					return
+				}
+				if err == nil {
+					t.Fatalf("word %d: expected error", v)
+				}
+			}
+		})
+	}
+}
+
+// overflowingWords returns every value from math.MaxInt down to
+// math.MaxInt-span-64, so any small base added to one of them wraps.
+func overflowingWords(span int) []uint64 {
+	words := make([]uint64, 0, span+65)
+	for k := 0; k <= span+64; k++ {
+		words = append(words, uint64(math.MaxInt-k))
+	}
+	return words
+}
+
+func returnsWithoutPanic(t *testing.T, word uint64, f func()) (ok bool) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("word %d: panic: %v", word, r)
+			ok = false
+		}
+	}()
+	f()
+	return true
+}
+
+func wordValue(data []byte, at int) uint64 {
+	return binary.BigEndian.Uint64(data[at+24 : at+32])
+}
+
+// Every op offset may point at the same tuple, so a small input could decode
+// to one copy of that tuple's callData per op.
+func TestDecodeHandleOpsInputRejectsOpsThatDecodeToMoreThanTheInput(t *testing.T) {
+	t.Parallel()
+
+	input := aliasedHandleOpsInput(64, 4<<10)
+	calls, err := decodeHandleOpsInput(input)
+	if err == nil {
+		t.Fatalf("expected error, got %d calls holding %d bytes of calldata from %d bytes of input",
+			len(calls), totalCalldata(calls), len(input))
+	}
+}
+
+// aliasedHandleOpsInput encodes k ops whose offsets all point at one tuple
+// whose execute payload is n bytes.
+func aliasedHandleOpsInput(k, n int) []byte {
+	single := buildHandleOpsInput(
+		mustAddressBytes("0000000000000000000000000000000000000001"), 1,
+		buildExecuteCallData(mustAddressBytes("00000000000000000000000000000000000000aa"), make([]byte, n)),
+	)
+	const tupleAt = 4 + 2*32 + 2*32 // selector, handleOps head, ops length, op[0] offset
+
+	out := bytes.Clone(single[:4+2*32])
+	out = append(out, uintWord(uint64(k))...)
+	for range k {
+		out = append(out, uintWord(uint64(32*k))...)
+	}
+	return append(out, single[tupleAt:]...)
+}
+
+func totalCalldata(calls []operationCall) int {
+	total := 0
+	for _, call := range calls {
+		total += len(call.Calldata)
+	}
+	return total
 }

@@ -1,5 +1,7 @@
 # Bastion
 
+[![CI](https://github.com/flwrenn/bastion/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/flwrenn/bastion/actions/workflows/ci.yml)
+
 ERC-4337 smart account system with session key support and an EVM event indexer, sharing a single SvelteKit frontend.
 
 Built with Foundry (Solidity), Go (`net/http`), and SvelteKit 2 (Svelte 5, viem, permissionless.js).
@@ -7,24 +9,24 @@ Built with Foundry (Solidity), Go (`net/http`), and SvelteKit 2 (Svelte 5, viem,
 ## Architecture
 
 ```text
-┌──────────────┐     UserOps      ┌─────────────┐     handleOps     ┌────────────┐
-│   Frontend   │ ───────────────► │   Bundler   │ ────────────────► │ EntryPoint │
-│  (SvelteKit) │                  │  (Pimlico)  │                   │   (v0.7)   │
-└──────┬───────┘                  └─────────────┘                   └─────┬──────┘
-       │                                                                  │
-       │  REST / WebSocket                              validateUserOp + execute
-       │                                                                  │
-┌──────▼───────┐                                                  ┌───────▼──────┐
-│   Indexer    │   eth_getLogs / eth_subscribe                    │ SmartAccount │
-│    (Go)      │ ◄──────────────────────────────────────────────  │  (Solidity)  │
-└──────────────┘                                                  └──────────────┘
+┌──────────────┐    UserOps    ┌─────────────┐    handleOps   ┌──────────────────┐
+│   Frontend   │ ────────────► │   Bundler   │ ─────────────► │    EntryPoint    │
+│  (SvelteKit) │               │  (Pimlico)  │                │      (v0.7)      │
+└──────┬───────┘               └─────────────┘                └──┬────────────┬──┘
+       │                                                         │            │
+       │  REST / WebSocket                                       │            │ validateUserOp
+       │                                                         │            │ + callData
+┌──────▼───────┐         eth_getLogs (EntryPoint logs)           │     ┌──────▼───────┐
+│   Indexer    │ ◄───────────────────────────────────────────────┘     │ SmartAccount │
+│     (Go)     │                                                       │  (Solidity)  │
+└──────────────┘                                                       └──────────────┘
 ```
 
-**Part 1 — Smart Contracts:** ERC-4337 compliant SmartAccount with ECDSA owner validation and session key support, deployed via CREATE2 factory. Demo contracts (Counter, FaucetToken) for interaction.
+**Part 1, smart contracts.** `SmartAccount` is an ERC-4337 account with ECDSA owner validation and scoped session keys. `SmartAccountFactory` deploys it behind ERC-1967 proxies at CREATE2 addresses. `Counter` and `FaucetToken` are demo targets for the account to call.
 
-**Part 2 — EVM Indexer:** Go backend that indexes `UserOperationEvent` from EntryPoint v0.7, with PostgreSQL persistence, REST API, and WebSocket live feed.
+**Part 2, EVM indexer.** A Go service reads `UserOperationEvent`, `AccountDeployed`, and `UserOperationRevertReason` logs from the EntryPoint v0.7 contract. It stores all three in PostgreSQL. The REST API and the WebSocket feed serve one record per UserOp, with its deployment flag and revert reason joined in when present, and the REST API also serves aggregate stats.
 
-**Shared Frontend:** SvelteKit app for wallet connection, smart account deployment, owner and session key interactions, and indexer dashboard.
+**Shared frontend.** A SvelteKit app with three pages. `/` connects the wallet, deploys the account, and runs the owner flows, including session-key registration. `/session` sends UserOps signed by a session key. `/indexer` shows the indexer's live feed and stats.
 
 ## Quick Start
 
@@ -45,7 +47,7 @@ Skip this step only if the submodules are already populated and `frontend/node_m
 cp .env.example .env
 ```
 
-Fill in:
+Fill in the values below. The indexer and the Makefile's `forge-deploy` and `forge-deploy-dry` targets read this file. Make reads it as Make syntax, so do not quote values, add inline `#` comments, or use `$`. As with the indexer, a value in this file wins over the same variable exported in your shell; to override one for a single run, pass it to Make: `make forge-deploy ETHERSCAN_API_KEY=...`.
 
 - `SEPOLIA_RPC_URL` — Alchemy/Infura/QuickNode Sepolia HTTPS endpoint
 - `ETHERSCAN_API_KEY` — only required if you plan to redeploy with `make forge-deploy`
@@ -70,9 +72,7 @@ Fill in:
 
 ```sh
 make db-up          # Postgres via docker compose
-make forge-build    # Compile contracts
-make export-abis    # Bridge ABIs into frontend/src/lib/contracts/
-make dev            # Starts indexer + frontend (contracts already compiled)
+make dev            # Compiles contracts, exports ABIs, then starts indexer + frontend
 ```
 
 - Frontend: http://localhost:5173
@@ -84,30 +84,32 @@ Running a fresh deployment is **not** required — the Sepolia addresses in the 
 
 ```text
 bastion/
-├── contracts/          # Foundry — Solidity sources, tests, deploy scripts
-│   ├── src/            # Contract source files
-│   ├── test/           # Foundry tests (*.t.sol)
-│   ├── script/         # Deployment scripts
-│   └── lib/            # Git submodule deps (forge-std, OZ, account-abstraction, solady)
-├── indexer/            # Go module — EVM event indexer
-│   ├── cmd/indexer/    # Entry point (main.go)
-│   └── internal/       # Internal packages (api/, indexer/, db/)
-├── frontend/           # SvelteKit 2 — shared between both pillars
-│   └── src/lib/        # Utilities, stores, contract ABIs
-├── scripts/            # Build/tooling scripts (export-abis.sh)
-└── Makefile            # Orchestrates all three components
+├── contracts/            # Foundry project
+│   ├── src/              # SmartAccount, SmartAccountFactory, Counter, FaucetToken
+│   ├── test/             # Foundry tests (*.t.sol)
+│   ├── script/           # Deploy.s.sol: factory (deploys the SmartAccount implementation), Counter, FaucetToken. Counter.s.sol: Counter only
+│   ├── deployments/      # Deployed addresses by chain ID (11155111.json for Sepolia)
+│   └── lib/              # Git submodules: forge-std, OpenZeppelin, account-abstraction, solady
+├── indexer/              # Go module for the EntryPoint event indexer
+│   ├── cmd/indexer/      # main.go: config, migrations, HTTP server, indexing loop
+│   └── internal/         # api/, db/ (with SQL migrations), indexer/, numconv/
+├── frontend/             # SvelteKit 2 app shared by both parts
+│   └── src/
+│       ├── routes/       # Pages: / (owner flows), /session, /indexer
+│       └── lib/          # Wallet and account state, UserOp helpers, indexer feed client, components, ABIs (generated, git-ignored), addresses.ts
+├── scripts/              # export-abis.sh, export-addresses.sh
+├── .github/workflows/    # CI and repository automation
+├── docker-compose.yml    # Local Postgres for make db-up
+└── Makefile              # Targets for all three components
 ```
 
 ## Prerequisites
 
 - [Foundry](https://getfoundry.sh/) (forge, cast, anvil)
-- [Node.js](https://nodejs.org/) v20+ and [pnpm](https://pnpm.io/) v9+
+- [Node.js](https://nodejs.org/) 22.13 or later (CI uses 24) and [pnpm](https://pnpm.io/) 9.15 or later. `pnpm install --frozen-lockfile` is tested with pnpm 9.15, 10, 11 and 12. CI uses 9.15.2.
 - [Go](https://go.dev/) 1.25+
 - [Docker](https://docs.docker.com/get-docker/) + Compose v2 — required for `make db-up`; alternatively, use a host-level [PostgreSQL](https://www.postgresql.org/) 15+ and set `DATABASE_URL` yourself
-
-Optional for tooling scripts:
-
-- [`jq`](https://jqlang.org/) — used by `make export-abis` and `make export-addresses` to parse Forge JSON. Install with `brew install jq` (macOS) or `apt install jq` (Debian/Ubuntu). The scripts fail fast with an install hint if it is missing.
+- [`jq`](https://jqlang.org/) — used by `make export-abis` and `make export-addresses` to parse Forge JSON, so `make build` and `make dev` need it. Install with `brew install jq` (macOS) or `apt install jq` (Debian/Ubuntu). The scripts fail fast with an install hint if it is missing.
 
 ## Setup
 
@@ -123,11 +125,16 @@ forge test -vvv   # Run tests
 
 ### Frontend
 
+The frontend imports contract ABIs that are generated, not committed. Generate them from the repo root before the first `pnpm dev`, `pnpm build` or `pnpm check`:
+
 ```sh
+make export-abis  # Compile contracts, write frontend/src/lib/contracts/*.ts
 cd frontend
 pnpm install
 pnpm dev          # Dev server on http://localhost:5173
 ```
+
+`make frontend-dev` and `make frontend-build` export the ABIs for you.
 
 ### Indexer
 
@@ -141,7 +148,7 @@ Required env vars:
 
 - `DATABASE_URL` — PostgreSQL DSN
 - `RPC_URL` — chain JSON-RPC endpoint
-- `INDEXER_START_BLOCK` — required on first run (no cursor) to define historical backfill start block
+- `INDEXER_START_BLOCK` — required on first run (no cursor) to define historical backfill start block. Keep it set on later runs: the rewind window is clamped to it, and without it a rewind can reach below the original start block
 
 Optional indexer env vars:
 
@@ -149,7 +156,7 @@ Optional indexer env vars:
 - `ENTRYPOINT` — override EntryPoint address (default: canonical v0.7)
 - `INDEXER_BATCH_SIZE` — max block span per `eth_getLogs` batch (default `500`)
 - `INDEXER_CONFIRMATIONS` — confirmation lag before indexing (default `3`)
-- `INDEXER_REORG_WINDOW` — rewind window from cursor each loop (default = confirmations)
+- `INDEXER_REORG_WINDOW` — blocks below the cursor rescanned whenever the safe head has moved past it (default = confirmations)
 - `INDEXER_POLL_INTERVAL` — polling interval (default `4s`)
 - `INDEXER_REQUEST_TIMEOUT` — per-RPC request timeout (default `15s`)
 - `INDEXER_RPC_CONCURRENCY` — max concurrent RPC calls for tx/block enrichment (default `8`)
@@ -157,24 +164,49 @@ Optional indexer env vars:
 - `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`)
 - `INDEXER_RPC_RETRY_BASE_DELAY` — initial backoff delay between retries (default `500ms`)
 - `INDEXER_RPC_RETRY_MAX_DELAY` — maximum backoff delay cap (default `30s`)
-- `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`)
+- `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`). A UserOp whose transaction input does not decode is still indexed, without `target`/`calldata`.
 - `INDEXER_ALLOW_CURSOR_TRIM` — allow destructive trim when cursor is ahead of safe head (default `false`)
+
+#### Indexer API
+
+The indexer listens on `PORT` (default `3001`).
+
+| Endpoint | Response |
+| --- | --- |
+| `GET /api/operations` | `{"data": [...], "total": n, "limit": n, "offset": n}`, newest first. |
+| `GET /api/operations/{userOpHash}` | One operation, or `404`. |
+| `GET /api/stats` | Totals and rates for all indexed operations. |
+| `GET /ws` | WebSocket live feed. |
+| `GET /readyz` | `200` when the database answers, `503` otherwise. |
+
+`GET /api/operations` takes these query parameters:
+
+- `limit`: page size. The default is `20`, and values above `100` become `100`.
+- `offset`: rows to skip. Values above `10000` return `400`.
+- `sender`: a `0x`-prefixed 20-byte address that filters the results.
+
+`total` counts every row that matches the filter, on every page. A page past the last row returns `data: []` with the real `total`. The response echoes the `limit` and `offset` that the server applied.
+
+The WebSocket feed sends one JSON text message per operation, in the same shape as a `data` item. When a client falls too far behind (more than 1024 queued messages), the server drops that client's queued messages and sends `{"type":"resync"}` instead. On `resync`, refetch the latest page through `GET /api/operations` and deduplicate by `userOpHash`. A client that stops reading is disconnected when a write to it times out after 5 seconds.
 
 ### Makefile (all components)
 
 ```sh
-make build    # Build contracts + frontend + indexer
+make build    # Build contracts, export ABIs, build indexer + frontend
 make test     # Run all test suites
+make lint     # Prettier + ESLint on the frontend
 ```
+
+`make build` and `make lint` need `frontend/node_modules`, so run `pnpm install` in `frontend/` first.
 
 ## Contracts
 
 | Contract | Description | Status |
 |----------|-------------|--------|
-| `SmartAccount` | ERC-4337 account — ECDSA owner validation, session keys, `execute`/`executeBatch`, proxy-compatible via `Initializable` | Implemented |
-| `SmartAccountFactory` | CREATE2 deployment of SmartAccount proxies; `createAccount(owner, salt)` and `getAddress(owner, salt)` | Implemented |
-| `Counter` | Demo target — per-account counters, `increment()` and `getCount(address)` | Implemented |
-| `FaucetToken` | ERC-20 (symbol `BFT`) with `claim()` faucet mint | Implemented |
+| `SmartAccount` | ERC-4337 account. ECDSA owner validation, scoped session keys (`registerSessionKey`, `revokeSessionKey`), `execute` and `executeBatch`, and `transferOwnership`, which also revokes every session key. Uses `Initializable` because it runs behind a proxy. | Implemented |
+| `SmartAccountFactory` | Deploys `SmartAccount` behind ERC-1967 proxies with CREATE2. `createAccount(owner, salt)` deploys the account or returns the existing one. `getAddress(owner, salt)` computes the address without deploying. | Implemented |
+| `Counter` | Demo target with one counter per caller. `increment()`, `setNumber(uint256)`, and `getCount(address)`. | Implemented |
+| `FaucetToken` | ERC-20 with symbol `BFT`. `claim()` mints 100 BFT to the caller, at most once per hour per address. | Implemented |
 
 **EntryPoint v0.7 (external, canonical):** [`0x0000000071727De22E5E9d8BAf0edAc6f37da032`](https://sepolia.etherscan.io/address/0x0000000071727De22E5E9d8BAf0edAc6f37da032)
 
@@ -191,65 +223,85 @@ All four project contracts are deployed and verified on Sepolia. Addresses are c
 
 > The `SmartAccount` entry is the implementation contract behind every proxy the factory deploys; per-user accounts are deterministic CREATE2 addresses derived from `(owner, salt)` and are counterfactual until first UserOp.
 
+> **The live deployment is older than the contracts in this repository.** It was deployed on 2026-04-17 from commit `2a50a8f`. That implementation has no `transferOwnership`, so its accounts cannot rotate their owner. It also accepts session-key UserOps whose target word has dirty upper bytes; those ops pass validation and then revert in `execute`. Proxies cannot be upgraded, so accounts created from this factory keep that behavior. Owner rotation and the session-key fixes reach only accounts created from a new deployment.
+
 ## Demo Walkthrough
 
-End-to-end flow an evaluator can reproduce in ~5 minutes after completing [Quick Start](#quick-start). Every UserOp below is sponsored by the Pimlico paymaster — **no Sepolia ETH required** in the connecting wallet.
+This walkthrough runs every flow in the app against Sepolia. Finish [Quick Start](#quick-start) first. The Pimlico paymaster sponsors every UserOp, so the connected wallet needs no Sepolia ETH.
 
 ### Prerequisites
 
-- Browser wallet (MetaMask, Rabby, …) with any Sepolia-capable account. No funding required.
-- A Pimlico API key with paymaster sponsorship enabled (free tier is sufficient).
-- Indexer, frontend, and Postgres running locally (Quick Start covers this).
+- A browser wallet that injects `window.ethereum`, such as MetaMask or Rabby. The account needs no funds.
+- A Pimlico API key in `PUBLIC_PIMLICO_API_KEY`, on a plan that sponsors Sepolia UserOps.
+- The indexer, the frontend, and Postgres running locally. Quick Start covers this.
 
 ### Steps
 
-1. **Open `http://localhost:5173/` and connect your wallet.** The app issues `wallet_switchEthereumChain` to Sepolia automatically — approve if prompted.
+After each step's title, bold text is text shown in the UI, without any trailing colon. The steps assume a wallet that has not run the demo before. Each owner-signed step opens a wallet signature request for the UserOp hash (`personal_sign`), not a transaction.
 
-2. **Observe the counterfactual SmartAccount address.** Derived via `SmartAccountFactory.getAddress(owner, 0)`. An `eth_getCode` call returns `0x`, confirming the account has not been deployed yet — this is an important property of ERC-4337: the address is usable before deployment.
+1. **Connect the wallet.** Open `http://localhost:5173/` and click **Connect Wallet**. If the wallet is on another network, the app asks it to switch to Sepolia with `wallet_switchEthereumChain`, or to add Sepolia with `wallet_addEthereumChain`. Approve the request. Under **Dashboard**, **Address** shows your wallet address and **Network** shows `Sepolia`.
 
-3. **Click *Deploy Account*.** The frontend submits a sponsored no-op UserOp with `initCode` set to the factory + `createAccount` calldata. The EntryPoint deploys the proxy in the same transaction that runs `validateUserOp`. Post-deploy, `getCode` returns non-empty bytecode. The Jiffyscan link in the success toast shows the UserOp lifecycle (validation → deploy → execute).
+2. **Read the counterfactual address.** Under **Smart Account**, the card shows **Account Address**, which the app gets from `SmartAccountFactory.getAddress(owner, 0)`. **Status** reads **Not deployed** because `eth_getCode` returns `0x` for that address. The address is known before any code exists there. The **Interact** and **Session Keys** sections appear only after deployment. The salt is always `0`, so each wallet has one account. If this wallet has deployed it before, **Status** already reads **Deployed** and there is no **Deploy Account** button: skip to step 4.
 
-4. **Open the Counter card, click *Increment*.** Encoded as `SmartAccount.execute(counter, 0, abi.encodeCall(Counter.increment, ()))`, signed by the owner, sponsored by Pimlico. `Counter.getCount(smartAccount)` reflects the new value. The `UserOperationEvent` emitted by the EntryPoint appears in the indexer feed (step 11) within one poll cycle.
+3. **Deploy the account.** Click **Deploy Account** and sign. The app sends a sponsored UserOp whose call is an empty `execute` to the account itself. Because the account has no code yet, the UserOp also carries the factory address and the `createAccount(owner, 0)` calldata. The EntryPoint deploys the proxy before it validates the UserOp, all in one transaction. A **UserOp Hash** row links to Jiffyscan. After the receipt, the app checks `eth_getCode` again and **Status** changes to **Deployed**.
 
-5. **Open the Faucet card, click *Claim Tokens*.** Same pattern, targeting `FaucetToken.claim()`. The card refreshes the connecting wallet's `BFT` balance after the UserOp lands. Useful as a second sponsored owner-flow data point before moving to session keys.
+4. **Increment the counter.** In the **Counter** card, click **Increment** and sign. The UserOp calls `SmartAccount.execute(counter, 0, data)` with `data` set to `Counter.increment()`. After the receipt, **Count** reloads from `Counter.getCount(account)`, and **UserOp** (Jiffyscan) and **Tx** (Etherscan) links appear. The indexer records the UserOp once its block is `INDEXER_CONFIRMATIONS` blocks deep (default `3`).
 
-6. **Open *Session Keys*, click *Generate*.** The browser creates a fresh secp256k1 keypair entirely in memory — the private key never leaves the page and is **not** persisted. Pick:
-   - **Target:** `Counter` or `FaucetToken`
-   - **Selector:** one of `increment()`, `claim()`, or `transfer(address,uint256)`
-   - **Valid window:** `validAfter` / `validUntil` (UNIX seconds)
+5. **Claim tokens.** In the **Faucet Token** card, click **Claim Tokens** and sign. The UserOp calls `FaucetToken.claim()` through `execute` in the same way. **Balance** shows the smart account's `BFT` balance, which grows by 100. `FaucetToken` allows one claim per address per hour, so a claim within an hour of the account's last claim reverts with `ClaimCooldown` and the card shows an error. A returning wallet that claimed in the last hour can skip this step.
 
-7. **Click *Register*.** The frontend submits an owner-signed UserOp whose inner `execute` call targets the SmartAccount itself and invokes `registerSessionKey(publicKey, target, selector, validAfter, validUntil)`. Emits `SessionKeyAdded`. **Copy the session-key private key now** — it only exists in browser memory; a page reload loses it forever.
+6. **Create a session key.** In the **Register Session Key** card, click **Generate**. The browser creates a new key pair in page memory and fills **Key Address**. The private key appears under **Private key (save for session key demo)** with a **Copy** button. The app keeps it only in page memory and never persists it. Set the rest of the form:
 
-8. **Open `http://localhost:5173/session` in a new tab.** Paste the SmartAccount address and the session-key private key, click *Load*. The page reads `sessionKeys(publicKey)` on-chain to verify scope (target, selector, window) and cross-checks that the caller's public key matches.
+   - **Target Contract**: `Counter`
+   - **Allowed Function**: `increment()`
+   - **Valid for (minutes)**: keep `60`, or enter a whole number from 1 to 10080 (7 days)
 
-9. **In the Permissions card, click *Execute*.** The session-key-flow helper signs a UserOp locally with the session-key private key (never prompting the wallet), submits it through Pimlico's bundler, and the paymaster sponsors gas. The SmartAccount's `validateUserOp` walks into `_validateSessionKey`, which checks signer ∈ active session keys, inner call target matches `target`, 4-byte selector matches `selector`, and `block.timestamp ∈ [validAfter, validUntil]`. Jiffyscan + Etherscan links appear on success.
+   The key's `validAfter` is the moment you click **Register Key**, and `validUntil` is that moment plus the minutes you entered. Use `Counter` with `increment()` for this walkthrough. A key for `transfer(address,uint256)` registers, but `/session` runs only functions without arguments. A key for `claim()` runs, but step 5 started the account's one-hour cooldown, so the claim fails until the hour passes.
 
-10. **Return to the first tab, click *Revoke* on the session key.** Owner-signed UserOp calling `revokeSessionKey(publicKey)`. Emits `SessionKeyRevoked`. Re-running step 9 now fails at `validateUserOp` — the EntryPoint surfaces `SIG_VALIDATION_FAILED` and the bundler rejects the op.
+7. **Register the key.** Click **Register Key** and sign. The UserOp's `callData` is `registerSessionKey(key, target, selector, validAfter, validUntil)` itself, not an `execute` call. The EntryPoint calls the function directly, so `onlyOwnerOrEntryPoint` passes. An `execute` call from the account to itself would revert, because the inner call's `msg.sender` is the account. The contract emits `SessionKeyAdded`, and the key appears under **Registered Keys** with the status **Active**. Click **Copy private key** if you have not copied it yet. The list exists only in page memory, so reloading the tab loses the list and the private key.
 
-11. **Open `http://localhost:5173/indexer`.** The WebSocket feed streams every `UserOperationEvent` from the demo in order. The stats panel shows total ops, success rate, sponsored-% (should be 100% — paymaster covered all ops), and unique senders. Etherscan links on each row let the evaluator cross-check the on-chain transaction.
+8. **Load the key on `/session`.** Open `http://localhost:5173/session` in a new tab. This page does not use the wallet. Fill in the form:
 
-12. **(Optional) Observe reorg resilience.** Kill the indexer mid-demo (`Ctrl-C` on `make indexer-dev` / `make dev`) and restart it. On boot it resumes from the persisted cursor and rewinds `INDEXER_REORG_WINDOW` blocks to re-index anything that might have reorged in that window. The feed catches back up without double-counting — atomic `ReplaceOperationsAndSetCursor` deletes the rewound range and re-inserts in one transaction.
+   - **SmartAccount Address**: the full account address. The **Account Address** on `/` is shortened, so click it and copy the full address from Etherscan.
+   - **Session Key Private Key**: the private key from step 6.
+
+   Click **Load Session Key**. The page derives the key's address from the private key and reads `sessionKeys(keyAddress)` and `owner()` from the account. The **Session Key Permissions** card shows **Allowed Target**, **Allowed Function**, **Valid From**, **Valid Until**, and **Status** reads **Active**. If the account has no entry for the key, the page shows `No session key registered for this address on the SmartAccount`.
+
+9. **Execute with the session key.** Click **Execute increment()**. The page signs the UserOp with the session key, so the wallet shows no request, and Pimlico sponsors it. The call is `execute(counter, 0, 0xd09de08a)`. During `validateUserOp`, the account recovers the signer and passes it to `_validateSessionKey`, which looks up the key and checks that the outer call is `execute`, the target is the allowed target, the value is 0, the `bytes` argument uses the standard `0x60` offset and a valid length, and the inner selector is the allowed selector. It returns `validAfter` and `validUntil` in the validation data, and the EntryPoint rejects the UserOp outside that window. **UserOp** and **Tx** links appear when the UserOp lands.
+
+10. **Revoke the key.** Go back to the first tab. Under **Registered Keys**, click **Revoke** and sign. The UserOp calls `revokeSessionKey(key)` directly. The contract deletes the entry and emits `SessionKeyRevoked`, and the status changes to **Revoked**. On `/session`, click **Load Session Key** again. The page now shows `No session key registered for this address on the SmartAccount`. A UserOp signed by the revoked key fails validation, because `_validateSessionKey` returns `SIG_VALIDATION_FAILED` for a signer with no entry.
+
+11. **Watch the indexer.** Open `http://localhost:5173/indexer`. To watch your own UserOps arrive, open it in another tab before step 3. The status next to **Indexer Live Feed** reads **Live** while the WebSocket is open. It reads **Polling (REST)** while the page falls back to polling the REST API every 5 seconds. On open, the table loads the 50 newest UserOps the indexer has stored. It then adds each new UserOp from the feed at the top and keeps at most 200. On a busy EntryPoint, UserOps from earlier steps can already be outside those 50. To list them, call `GET /api/operations?sender=<account address>&limit=100` on the indexer. The default page size is 20 and the maximum is 100. Use `offset` for older pages. Your UserOps show your account in **Sender** and Pimlico's paymaster with a **Sponsored** badge. The step 3 UserOp also has a **Deployed** badge. Each row links the sender, block, and transaction to Etherscan. The stats tiles (**Total UserOps**, **Success Rate**, **Sponsored**, **Accounts Deployed**, and **Unique Senders**) refresh every 30 seconds and count every UserOp the indexer has stored. The indexer stores every UserOp that the shared Sepolia EntryPoint emits, not only yours. With no saved cursor it starts at `INDEXER_START_BLOCK`. Otherwise it resumes from the cursor. **Sponsored** is the share of those UserOps that named a paymaster, so it can be below 100%.
+
+12. **(Optional) Observe reorg resilience.** Kill the indexer mid-demo (`Ctrl-C` on `make indexer-dev` / `make dev`) and restart it. On boot it resumes from the persisted cursor. Once the safe head passes the cursor, it rewinds `INDEXER_REORG_WINDOW` blocks to re-index anything that might have reorged in that window. The feed catches back up without double-counting: `ReplaceEventsFromBlock` deletes every row from the start of the rewind upward, inserts the re-scanned blocks, and moves the cursor in one transaction, and the live feed only receives operations that transaction newly stored.
 
 ## Architecture Decisions
 
 One bullet per decision, in the order an evaluator is likely to ask about them.
 
-- **Pimlico as bundler and paymaster.** Single endpoint for ERC-4337 v0.7 bundling and Sepolia gas sponsorship; `permissionless.js` has first-class client support. Avoids standing up our own bundler just for the demo.
-- **Sepolia as the target chain.** Only stable public testnet with the canonical v0.7 EntryPoint deployed, active paymaster support, reliable Alchemy/Infura endpoints, and free Etherscan verification.
-- **CREATE2 factory for SmartAccount deployment.** Counterfactual addresses let the UI display and interact with an account *before* it exists on-chain. `initCode` on the first UserOp deploys the proxy atomically via the EntryPoint — deployment and the first action share a single user signature.
-- **Session-key scope enforced at the account, not the key.** Scope checks (target address, 4-byte selector, `validAfter`/`validUntil`) live inside `_validateSessionKey` on `SmartAccount`. A session key holds no authority outside the account that registered it — compromising one doesn't grant access to any other account that happens to authorize the same public key.
-- **Session keys are single-call only.** `validateUserOp` requires the outer call to be `execute` (not `executeBatch`). Scoping a batch would mean iterating every inner call inside `validateUserOp`, inflating verification gas and making the scope check non-atomic under partial-revert semantics. Single-call keeps the security model simple.
-- **In-memory session-key list in the frontend.** Deliberate. Making the mapping enumerable on-chain would add storage and gas on every register/revoke. The `SessionKeyAdded` / `SessionKeyRevoked` events are the auditable source of truth; a production UI would index them (which is exactly what Part 2 demonstrates at the EntryPoint level).
-- **Go + `net/http` stdlib for the indexer.** No web framework, no ORM. The scope is small enough that the stdlib's ergonomics are fine, and it keeps the binary + dependency surface minimal.
-- **PostgreSQL, not SQLite.** We need atomic reorg handling in a single transaction (`ReplaceOperationsAndSetCursor` deletes all rows above `fromBlock`, inserts the re-scanned range, and updates the cursor as one unit). PG also gives real concurrency so the API and the indexer loop can share the DB without locking contention.
-- **Polling + WebSocket hybrid for event ingestion.** `eth_getLogs` polling is the authoritative range scanner and the only path that handles reorgs. `eth_subscribe` over `WS_RPC_URL` is a *trigger* — a `newHeads` event causes the loop to wake immediately instead of sleeping for `INDEXER_POLL_INTERVAL`. If the WS drops, polling continues unchanged. WS is optimization, not a dependency.
-- **REST for history, WebSocket for live.** REST is cacheable, paginated, and easy to test; the frontend hydrates with REST then overlays the WS stream for deltas. Falls back to REST polling if WS is unavailable.
-- **Reorg strategy: confirmation lag + rewind window.** Only index blocks at `safeHead = latest − INDEXER_CONFIRMATIONS`. Each loop rewinds `INDEXER_REORG_WINDOW` blocks from the cursor before the next `getLogs` call, so any range that reorged within the window is re-indexed. Replacement is atomic (delete-above + insert + cursor update in one transaction), so readers never observe a partial state.
+- **Pimlico as bundler and paymaster.** One Pimlico URL serves both ERC-4337 v0.7 bundling and Sepolia gas sponsorship, and `permissionless.js` ships a Pimlico client (`createPimlicoClient`). Sponsorship goes through the ERC-7677 methods `pm_getPaymasterStubData` and `pm_getPaymasterData`, and gas prices come from `pimlico_getUserOperationGasPrice`. Running our own bundler would add a service to operate without showing anything new.
+- **Sepolia as the target chain.** Sepolia has the canonical v0.7 EntryPoint at `0x0000000071727De22E5E9d8BAf0edAc6f37da032`, Pimlico bundles and sponsors on it, and Etherscan verifies contracts on it.
+- **CREATE2 factory for SmartAccount deployment.** Counterfactual addresses let the UI show an account before it exists on-chain. The first UserOp carries the factory call, and the EntryPoint deploys the proxy in the same transaction. Deployment and a first action can share one signature. The demo keeps deployment as a separate step, an empty `execute`, so you can watch it happen.
+- **Session-key scope is stored and enforced by the account.** Each account stores its own session keys, which `sessionKeys(key)` reads. `_validateSessionKey` checks the target, the 4-byte selector, and a zero ETH value against that record. It returns `validAfter` and `validUntil` in the validation data, and the EntryPoint enforces that window. Registering a key grants session-key permissions only on the registering account, and only within the scope that account recorded.
+- **Ownership transfer revokes session keys in O(1).** Session keys are stored under an owner epoch, a counter packed into the owner's storage slot. `transferOwnership` increments it, so keys registered under any earlier owner can no longer be read. Clearing an on-chain key list instead would cost about 17.5k gas per key, and an attacker holding the old owner key could register keys until rotation no longer fits in a transaction.
+- **Session keys are single-call only.** `_validateSessionKey` requires the outer call to be `execute`, not `executeBatch`. Scoping a batch would mean decoding and checking every inner call during validation, which costs verification gas and adds parsing code to the most sensitive function in the account. With one call, the check reads fixed offsets in `callData`.
+- **In-memory session-key list in the frontend.** The session-key mapping is not enumerable. Making it enumerable would add storage writes and gas to every register and revoke. The app lists only the keys registered in the current page session. The `SessionKeyAdded` and `SessionKeyRevoked` events, together with `OwnershipTransferred` (which revokes every key), are the auditable record, and a production UI would index them the way Part 2 indexes EntryPoint events.
+- **Go `net/http` stdlib for the indexer.** No web framework and no ORM. Routes use method patterns on `http.ServeMux`, such as `GET /api/operations`. The module has three direct dependencies: `pgx` for Postgres, `coder/websocket` for the live feed, and `godotenv` for `.env` loading.
+- **PostgreSQL, not SQLite.** We need atomic reorg handling in a single transaction (`ReplaceEventsFromBlock` deletes all rows at or above `fromBlock`, inserts the re-scanned range, and updates the cursor as one unit). PG also gives real concurrency so the API and the indexer loop can share the DB without locking contention.
+- **Polling + WebSocket hybrid for event ingestion.** `eth_getLogs` polling is the authoritative range scanner and the only path that handles reorgs. `eth_subscribe` over `WS_RPC_URL` is only a trigger. A `newHeads` event wakes the loop at once instead of letting it wait for the next `INDEXER_POLL_INTERVAL` tick. If the subscription drops, polling continues unchanged and the subscription reconnects after a fixed 2-second delay.
+- **REST for history, WebSocket for live.** REST is paginated and easy to test. The frontend loads the latest 50 UserOps over REST, then adds new ones from the WebSocket feed. If the WebSocket closes, the frontend polls REST every 5 seconds and keeps trying to reconnect.
+- **Reorg strategy: confirmation lag + rewind window.** Only index blocks at `safeHead = latest − INDEXER_CONFIRMATIONS`. When the safe head has moved past the cursor, a loop rewinds `INDEXER_REORG_WINDOW` blocks from the cursor (never below `INDEXER_START_BLOCK`), so any range that reorged within the window is re-indexed. The rewound blocks commit in the same transaction as the first new block: one delete of every row from the rewind start upward, the inserts, and the cursor update. Readers never observe a partial state, no row ever sits above the cursor, and the cursor only moves back when trimming rows above a lower safe head. Two checks fail a pass that a reorg lands in: a block with events whose hash isn't cached yet is fetched by number and must match the logs' block hash, and an operation logged twice in one commit is rejected. Both narrow the race rather than close it (see Limitations). Timestamps are cached by block hash, so a reorged block never reuses the orphan's timestamp.
 
 ## Limitations & Trade-offs
 
+- **No upgrade path.** Accounts sit behind ERC1967 proxies, but no UUPS upgrade authorization is exposed — the implementation address is fixed at deploy time. A bug in the implementation cannot be patched for existing accounts.
+- **No recovery mechanism.** `transferOwnership` requires the current owner's authorization, so a lost owner key still bricks the account. There is no social recovery or guardian scheme.
+- **Rotation revokes session keys, not past actions.** `transferOwnership` replaces the owner and revokes every registered session key, so it rotates out a compromised-but-not-lost key along with any keys that key planted. Rotation does not undo calls the old key already made through `execute`. ERC-20 approvals, NFT operator grants and roles the account gave to other addresses stay in force, and the new owner must revoke them one by one. Until the transfer executes, the old key and its session keys keep their authority. The EntryPoint validates every op in a bundle before executing any, so an op signed by the old key or a planted session key still runs if it is bundled after the transfer. Accounts on the [live Sepolia deployment](#deployed-on-sepolia) have no `transferOwnership`.
+- **Session key fee surface.** Session keys don't constrain UserOp gas fields or paymaster choice. An in-scope compromised session key can grief a self-funded account's EntryPoint deposit by submitting ops with inflated gas parameters — the prefund is drawn from the account's deposit.
+- **Selector-level scoping only.** Session key scope stops at the 4-byte selector — there are no argument-level constraints. A key scoped to `transfer(address,uint256)` on a token can send the full balance to any address.
 - **Session keys are single-call only.** The account validates that the outer call is `execute`, not `executeBatch`. Lifting this would require scoping every inner call individually during `validateUserOp`.
-- **Session-key list is not enumerable on-chain.** Registered keys are stored in a non-iterable mapping; the UI tracks the set in memory and relies on `SessionKeyAdded` / `SessionKeyRevoked` events as the source of truth. A production UI would index these.
+- **Session-key list is not enumerable on-chain.** Registered keys are stored in a non-iterable mapping; the UI tracks the set in memory and relies on `SessionKeyAdded` / `SessionKeyRevoked` events as the source of truth. A production UI would index these, and must treat `OwnershipTransferred` as revoking every key.
+- **Reorgs deeper than confirmations + rewind window.** The indexer only rescans `INDEXER_REORG_WINDOW` blocks below its cursor, so it cannot see a deeper fork: an operation dropped there stays in the database. An operation the fork re-includes in a block the indexer still scans (at or above the cursor minus the window) is handled. EntryPoint consumes the nonce, so a `userOpHash` appears at most once on a canonical chain, and the fork reaches at least as deep as the stored inclusion: the commit rescans from that block (never below `INDEXER_START_BLOCK`), and the newer inclusion replaces every stored row of that operation. A re-inclusion below that point is missed like a drop. Detecting deep forks would need stored block hashes per indexed block.
+- **Reorgs during a scan.** A reorg that lands between the indexer's RPC calls can still commit an orphan's events. The hash check skips blocks already cached and can't see a block replaced after its header is read, and the duplicate check only catches an operation the fork re-includes in the same commit. The orphan stays if the indexer moves past the rewind window before it sees the fork. The same race can cost canonical rows. If the fork changes again while a commit rescans from a re-included operation's stored block, the commit can read part of the range from each fork and drop rows it never saw. And an orphan that re-includes an operation stored below `INDEXER_START_BLOCK` (after the start block was raised) deletes that row, which no rescan reaches. A rescan from a stored block also commits in one transaction however far back the block is, and a chain of such re-inclusions re-reads the range once per step.
 - **Single EntryPoint on a single chain.** The indexer is configured for one `ENTRYPOINT` on one `RPC_URL`. Scaling to multiple contracts or chains would need a worker-per-chain model sharing the Postgres instance — orthogonal to the rest of the design, but not implemented.
 - **No frontend test suite.** Deliberate scope choice — frontend behavior is covered by the manual [Demo Walkthrough](#demo-walkthrough). Contracts have Foundry tests, indexer has Go tests (`make test`).
 
@@ -260,5 +312,20 @@ make test          # forge test -vvv  +  go test ./...
 make forge-test    # contracts only
 make indexer-test  # indexer only
 ```
+
+The indexer's Postgres integration tests, which include the reorg tests, skip unless `TEST_DATABASE_URL` is set. Each test creates its own schema and drops it afterwards, so the development database is safe to use:
+
+```sh
+make db-up
+TEST_DATABASE_URL='postgres://bastion:bastion@localhost:54322/bastion?sslmode=disable' make indexer-test
+```
+
+The indexer's ABI decoders have fuzz targets. `go test` replays their seed corpus in `indexer/internal/indexer/testdata/fuzz`, which holds calldata and logs captured from the real EntryPoint v0.7 and every input that once crashed the indexer. To fuzz one target, run this from `indexer/`:
+
+```sh
+go test -run '^$' -fuzz '^FuzzDecodeHandleOpsInput$' -fuzztime 10m ./internal/indexer/
+```
+
+CI runs the contract tests, the indexer tests against Postgres, and the frontend lint, type check, and build on every pull request. It fails if any Go test is skipped.
 
 The frontend has no automated test suite — see [Limitations & Trade-offs](#limitations--trade-offs). Verification there is manual via the [Demo Walkthrough](#demo-walkthrough).

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -52,6 +53,10 @@ func (h *Handler) ListOperations(w http.ResponseWriter, r *http.Request) {
 		Offset: intQuery(r, "offset", 0),
 	}
 	db.ClampListParams(&params)
+	if params.Offset > db.MaxListOffset {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("offset must be at most %d", db.MaxListOffset))
+		return
+	}
 
 	if s := strings.TrimSpace(r.URL.Query().Get("sender")); s != "" {
 		if len(s) != 42 { // "0x" + 40 hex chars = 20 bytes
@@ -240,8 +245,11 @@ func intQuery(r *http.Request, key string, def int) int {
 	if v == "" {
 		return def
 	}
+	// Out-of-range input comes back clamped to the int limit with ErrRange;
+	// keeping it lets the caller's range checks reject it instead of
+	// silently serving the default.
 	n, err := strconv.Atoi(v)
-	if err != nil {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return def
 	}
 	return n

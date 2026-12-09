@@ -235,7 +235,7 @@ func TestClampedParamsFromQuery(t *testing.T) {
 		{"over-max limit clamped to 100", "?limit=200", 100, 0},
 		{"zero limit defaults to 20", "?limit=0", 20, 0},
 		{"negative offset clamped to 0", "?offset=-5", 20, 0},
-		{"over-max offset clamped to 10000", "?offset=20000", 20, 10000},
+		{"over-max offset left for the handler to reject", "?offset=20000", 20, 20000},
 		{"combined out-of-range", "?limit=999&offset=-1", 100, 0},
 	}
 
@@ -705,5 +705,41 @@ func TestToResponseOmitsEmptyEnrichmentFields(t *testing.T) {
 	}
 	if strings.Contains(string(payload), "revertReason") {
 		t.Errorf("revertReason should be omitted when empty; got %s", payload)
+	}
+}
+
+// Offsets above the cap used to be clamped to it, so every deeper page
+// returned the page at 10000 and a pager never reached the oldest rows.
+func TestListOperationsRejectsOffsetAboveMax(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		query      string
+		wantStatus int
+	}{
+		{"?offset=10000", http.StatusOK},
+		{"?offset=10001", http.StatusBadRequest},
+		{"?offset=20000", http.StatusBadRequest},
+		{"?offset=9223372036854775808", http.StatusBadRequest}, // overflows int64
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			t.Parallel()
+			mux := newTestMux(&stubStore{listTotal: 10250})
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/operations"+tt.query, nil))
+			if w.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body %s", w.Code, tt.wantStatus, w.Body)
+			}
+			if tt.wantStatus == http.StatusOK {
+				var body listResponse
+				if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+					t.Fatalf("decode body: %v", err)
+				}
+				if body.Offset != 10000 {
+					t.Fatalf("offset = %d, want 10000", body.Offset)
+				}
+			}
+		})
 	}
 }

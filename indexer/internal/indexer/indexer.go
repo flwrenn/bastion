@@ -21,15 +21,26 @@ type Service struct {
 	pool                         *pgxpool.Pool
 	rpc                          *rpcClient
 	entryPoint                   string
-	blockTimestampCache          map[uint64]int64
+	blockTimestampCache          map[string]cachedBlockTimestamp
 	cacheMu                      sync.RWMutex
 	newHeadSubscriptionFactory   func(context.Context, string) (headSubscription, error)
 	subscriptionReconnectBackoff time.Duration
 	indexOnceFunc                func(context.Context) error
 
-	// OnOperationsIndexed is called after new operations are persisted.
-	// It is safe to leave nil.
+	// OnOperationsIndexed is called with the operations a commit newly made
+	// canonical. A rescan that finds an operation unchanged does not report
+	// it again; a reorg that moves it does, and so does the return of an
+	// inclusion that a reorg or cursor trim deleted. Delivery is at most
+	// once: a commit whose acknowledgement is lost is not reported. It is
+	// safe to leave nil.
 	OnOperationsIndexed func([]db.UserOperation)
+}
+
+// cachedBlockTimestamp is keyed by block hash, so a reorged block at the same
+// height never serves the orphan's timestamp. The number orders eviction.
+type cachedBlockTimestamp struct {
+	number    uint64
+	timestamp int64
 }
 
 const blockTimestampCacheMaxEntries = 4096
@@ -106,7 +117,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Service, error) {
 			RequestTimeout: cfg.RequestTimeout,
 		}),
 		entryPoint:                   normalizedEntryPoint,
-		blockTimestampCache:          make(map[uint64]int64),
+		blockTimestampCache:          make(map[string]cachedBlockTimestamp),
 		newHeadSubscriptionFactory:   newWebSocketHeadSubscription,
 		subscriptionReconnectBackoff: defaultSubscriptionBackoff,
 	}, nil
@@ -346,7 +357,6 @@ func (s *Service) indexOnce(ctx context.Context) error {
 		return nil
 	}
 
-	trimmedCursor := false
 	if hasCursor && cursor > safeHead {
 		delta := cursor - safeHead
 		if !s.cfg.AllowCursorTrim {
@@ -362,6 +372,19 @@ func (s *Service) indexOnce(ctx context.Context) error {
 			return nil
 		}
 
+		from := s.rewindFrom(safeHead)
+		if from > safeHead {
+			// The safe head is below the start block: delete every row and
+			// leave nothing to rescan until the chain grows back.
+			slog.Warn("cursor ahead of safe head, which is below the start block; deleting all rows",
+				"cursor", cursor, "safe_head", safeHead, "start_block", s.cfg.StartBlock)
+			if _, err := db.ReplaceEventsFromBlock(ctx, s.pool, s.cfg.StateKey, safeHead+1, safeHead, nil, nil, nil); err != nil {
+				return fmt.Errorf("trim rows above safe head %d: %w", safeHead, err)
+			}
+			return nil
+		}
+		// One transaction deletes every row from `from` up, including those
+		// above the safe head, and moves the cursor back to the safe head.
 		slog.Warn(
 			"cursor ahead of safe head; trimming future rows",
 			"cursor",
@@ -370,21 +393,10 @@ func (s *Service) indexOnce(ctx context.Context) error {
 			safeHead,
 			"delta",
 			delta,
+			"resync_from",
+			from,
 		)
-		if err := db.TrimEventsAboveBlockAndSetCursor(ctx, s.pool, s.cfg.StateKey, safeHead); err != nil {
-			return fmt.Errorf("reconcile cursor to safe head: %w", err)
-		}
-		cursor = safeHead
-		trimmedCursor = true
-	}
-
-	if trimmedCursor {
-		from, to := rewindRangeToSafeHead(safeHead, s.cfg.ReorgWindow)
-		slog.Info("resyncing rewind window after cursor trim", "from", from, "to", to)
-		if err := s.indexRange(ctx, from, to); err != nil {
-			return err
-		}
-		return nil
+		return s.indexRange(ctx, from, safeHead)
 	}
 
 	from, to, ok := s.planScanRange(cursor, hasCursor, safeHead)
@@ -404,7 +416,16 @@ func (s *Service) indexOnce(ctx context.Context) error {
 
 	for batchFrom := from; batchFrom <= to; {
 		batchTo := batchFrom + s.cfg.BatchSize - 1
-		if batchTo > to || batchTo < batchFrom {
+		if batchTo < batchFrom {
+			batchTo = to
+		}
+		// The rewound blocks [from, cursor] are replaced in the same
+		// transaction as the first new block, so a failure part way through
+		// the rewind leaves the stored rows and cursor as they were.
+		if hasCursor && batchFrom == from && batchTo <= cursor {
+			batchTo = cursor + 1
+		}
+		if batchTo > to {
 			batchTo = to
 		}
 		batchIndex++
@@ -467,11 +488,17 @@ func (s *Service) safeHead(ctx context.Context) (uint64, bool, error) {
 	return latest - s.cfg.Confirmations, true, nil
 }
 
-func rewindRangeToSafeHead(safeHead uint64, reorgWindow uint64) (uint64, uint64) {
-	if safeHead > reorgWindow {
-		return safeHead - reorgWindow, safeHead
+// rewindFrom is the first block a pass rescans when block was the last one
+// indexed: ReorgWindow blocks back, but never below INDEXER_START_BLOCK.
+func (s *Service) rewindFrom(block uint64) uint64 {
+	from := uint64(0)
+	if block > s.cfg.ReorgWindow {
+		from = block - s.cfg.ReorgWindow
 	}
-	return 0, safeHead
+	if s.cfg.HasStartBlock && from < s.cfg.StartBlock {
+		from = s.cfg.StartBlock
+	}
+	return from
 }
 
 func (s *Service) planScanRange(cursor uint64, hasCursor bool, safeHead uint64) (uint64, uint64, bool) {
@@ -483,11 +510,7 @@ func (s *Service) planScanRange(cursor uint64, hasCursor bool, safeHead uint64) 
 		if cursor >= safeHead {
 			return 0, 0, false
 		}
-		if cursor > s.cfg.ReorgWindow {
-			from = cursor - s.cfg.ReorgWindow
-		} else {
-			from = 0
-		}
+		from = s.rewindFrom(cursor)
 	} else if s.cfg.HasStartBlock {
 		from = s.cfg.StartBlock
 	} else {
@@ -515,26 +538,28 @@ func (s *Service) validateInitialBackfillConfig(hasCursor bool) error {
 	)
 }
 
-func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint64) error {
-	if fromBlock > toBlock {
-		return fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
-	}
-
-	if err := s.indexRangeAttempt(ctx, fromBlock, toBlock); err != nil {
-		if isRPCResponseTooLarge(err) && fromBlock < toBlock {
-			mid := fromBlock + (toBlock-fromBlock)/2
-			if err := s.indexRange(ctx, fromBlock, mid); err != nil {
-				return err
-			}
-			return s.indexRange(ctx, mid+1, toBlock)
+// fetchLogs reads the EntryPoint logs of [fromBlock, toBlock] in requests of
+// at most BatchSize blocks, halving any request whose response is too large.
+func (s *Service) fetchLogs(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
+	var logs []rpcLog
+	for chunkFrom := fromBlock; ; {
+		chunkTo := chunkFrom + s.cfg.BatchSize - 1
+		if chunkTo > toBlock || chunkTo < chunkFrom {
+			chunkTo = toBlock
 		}
-		return err
+		chunk, err := s.fetchLogChunk(ctx, chunkFrom, chunkTo)
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, chunk...)
+		if chunkTo == toBlock {
+			return logs, nil
+		}
+		chunkFrom = chunkTo + 1
 	}
-
-	return nil
 }
 
-func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlock uint64) error {
+func (s *Service) fetchLogChunk(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
 	logs, err := s.rpc.getLogs(
 		ctx,
 		s.entryPoint,
@@ -546,17 +571,47 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 		fromBlock,
 		toBlock,
 	)
+	if err == nil {
+		return logs, nil
+	}
+	if !isRPCResponseTooLarge(err) || fromBlock == toBlock {
+		return nil, fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
+	}
+	mid := fromBlock + (toBlock-fromBlock)/2
+	left, err := s.fetchLogChunk(ctx, fromBlock, mid)
 	if err != nil {
-		return fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
+		return nil, err
+	}
+	right, err := s.fetchLogChunk(ctx, mid+1, toBlock)
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
+}
+
+// indexRange stores the canonical events of [fromBlock, toBlock] in place of
+// every stored row from fromBlock up, and moves the cursor to toBlock, in one
+// transaction. When a logged userOp is already stored below fromBlock, it
+// starts over from that block instead (never below the start block).
+func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint64) error {
+	if fromBlock > toBlock {
+		return fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
+	}
+
+	logs, err := s.fetchLogs(ctx, fromBlock, toBlock)
+	if err != nil {
+		return err
 	}
 
 	// Filter out removed logs; group by topic0 so we can dispatch each to its
 	// specialized decoder and enrich UserOps in-memory before broadcast.
+	// A provider can return the same log twice; the copies are one event.
 	var (
 		activeUserOpLogs []rpcLog
 		activeDeployLogs []rpcLog
 		activeRevertLogs []rpcLog
 	)
+	seenLogs := make(map[string]struct{}, len(logs))
 	for i := range logs {
 		if logs[i].Removed {
 			continue
@@ -564,6 +619,11 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 		if len(logs[i].Topics) == 0 {
 			continue
 		}
+		logKey := strings.ToLower(logs[i].BlockHash + "/" + logs[i].TransactionHash + "/" + logs[i].LogIndex)
+		if _, ok := seenLogs[logKey]; ok {
+			continue
+		}
+		seenLogs[logKey] = struct{}{}
 		switch strings.ToLower(logs[i].Topics[0]) {
 		case userOperationEventTopic:
 			activeUserOpLogs = append(activeUserOpLogs, logs[i])
@@ -585,7 +645,7 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 	allActive = append(allActive, activeRevertLogs...)
 
 	txMetaByHash := make(map[string]map[string][]operationMeta)
-	blockTimestamps := make(map[uint64]int64)
+	blockTimestamps := make(map[string]int64)
 	if len(allActive) > 0 {
 		if s.cfg.EnableTxEnrichment {
 			// Only UserOp logs need tx metadata enrichment (target / calldata).
@@ -616,9 +676,9 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 			)
 		}
 
-		blockTimestamp, ok := blockTimestamps[event.BlockNumber]
+		blockTimestamp, ok := blockTimestamps[strings.ToLower(log.BlockHash)]
 		if !ok {
-			return fmt.Errorf("missing timestamp for block %d", event.BlockNumber)
+			return fmt.Errorf("missing timestamp for block %d (%s)", event.BlockNumber, log.BlockHash)
 		}
 
 		meta := popOperationMeta(txMetaByHash, event.TxHashHex, event.Sender, event.Nonce)
@@ -645,6 +705,42 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 		})
 	}
 
+	// EntryPoint consumes the nonce, so a userOpHash appears at most once on a
+	// canonical chain. Seeing it in two distinct logs means they came from two
+	// forks: the chain reorged between two eth_getLogs chunks.
+	blockByOp := make(map[string]int64, len(operations))
+	for i := range operations {
+		key := string(operations[i].UserOpHash)
+		if block, ok := blockByOp[key]; ok {
+			return fmt.Errorf("userOp %x is logged at blocks %d and %d; the chain reorged during the scan",
+				operations[i].UserOpHash, block, operations[i].BlockNumber)
+		}
+		blockByOp[key] = operations[i].BlockNumber
+	}
+
+	// A userOp stored below fromBlock and logged again here proves the fork
+	// reaches at least that deep, so the commit rescans from the stored block.
+	// Otherwise an orphan read mid-scan could delete a canonical row that no
+	// later rewind reaches.
+	if len(operations) > 0 {
+		hashes := make([][]byte, len(operations))
+		for i := range operations {
+			hashes[i] = operations[i].UserOpHash
+		}
+		lowest, found, err := db.LowestStoredBlockBelow(ctx, s.pool, hashes, fromBlock)
+		if err != nil {
+			return err
+		}
+		if found && s.cfg.HasStartBlock && lowest < s.cfg.StartBlock {
+			lowest = s.cfg.StartBlock
+		}
+		if found && lowest < fromBlock {
+			slog.Warn("re-included userOp is stored below the rescan; rescanning from its block",
+				"from", fromBlock, "to", toBlock, "rescan_from", lowest)
+			return s.indexRange(ctx, lowest, toBlock)
+		}
+	}
+
 	deployments := make([]db.AccountDeployment, 0, len(activeDeployLogs))
 	for i := range activeDeployLogs {
 		log := activeDeployLogs[i]
@@ -657,9 +753,9 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 			)
 		}
 
-		blockTimestamp, ok := blockTimestamps[event.BlockNumber]
+		blockTimestamp, ok := blockTimestamps[strings.ToLower(log.BlockHash)]
 		if !ok {
-			return fmt.Errorf("missing timestamp for block %d", event.BlockNumber)
+			return fmt.Errorf("missing timestamp for block %d (%s)", event.BlockNumber, log.BlockHash)
 		}
 
 		blockNumberInt64, err := toInt64(event.BlockNumber)
@@ -691,9 +787,9 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 			)
 		}
 
-		blockTimestamp, ok := blockTimestamps[event.BlockNumber]
+		blockTimestamp, ok := blockTimestamps[strings.ToLower(log.BlockHash)]
 		if !ok {
-			return fmt.Errorf("missing timestamp for block %d", event.BlockNumber)
+			return fmt.Errorf("missing timestamp for block %d (%s)", event.BlockNumber, log.BlockHash)
 		}
 
 		blockNumberInt64, err := toInt64(event.BlockNumber)
@@ -738,17 +834,17 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 		}
 	}
 
-	if err := db.ReplaceEventsAndSetCursor(
+	added, err := db.ReplaceEventsFromBlock(
 		ctx,
 		s.pool,
 		s.cfg.StateKey,
 		fromBlock,
 		toBlock,
-		toBlock,
 		operations,
 		deployments,
 		reverts,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("persist range [%d,%d]: %w", fromBlock, toBlock, err)
 	}
 
@@ -757,12 +853,13 @@ func (s *Service) indexRangeAttempt(ctx context.Context, fromBlock uint64, toBlo
 		"from", fromBlock,
 		"to", toBlock,
 		"user_ops", len(operations),
+		"new_user_ops", len(added),
 		"deployments", len(deployments),
 		"reverts", len(reverts),
 	)
 
-	if len(operations) > 0 && s.OnOperationsIndexed != nil {
-		s.OnOperationsIndexed(operations)
+	if len(added) > 0 && s.OnOperationsIndexed != nil {
+		s.OnOperationsIndexed(added)
 	}
 
 	return nil
@@ -872,33 +969,39 @@ enqueue:
 	return result, nil
 }
 
-func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[uint64]int64, error) {
-	result := make(map[uint64]int64)
-	uniqueBlocks := make(map[uint64]struct{})
+// loadBlockTimestamps returns the timestamp of each log's block, keyed by
+// lower-case block hash.
+func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[string]int64, error) {
+	result := make(map[string]int64)
+	uniqueBlocks := make(map[string]uint64)
 	for i := range logs {
 		log := logs[i]
+		if log.BlockHash == "" {
+			return nil, fmt.Errorf("log in tx %s at block %s has no blockHash", log.TransactionHash, log.BlockNumber)
+		}
 		blockNumber, err := parseHexUint64(log.BlockNumber)
 		if err != nil {
 			return nil, fmt.Errorf("parse block number %q: %w", log.BlockNumber, err)
 		}
-		uniqueBlocks[blockNumber] = struct{}{}
+		uniqueBlocks[strings.ToLower(log.BlockHash)] = blockNumber
 	}
 
-	missingBlocks := make([]uint64, 0, len(uniqueBlocks))
-	for blockNumber := range uniqueBlocks {
-		if timestamp, ok := s.getCachedBlockTimestamp(blockNumber); ok {
-			result[blockNumber] = timestamp
+	type blockJob struct {
+		hash   string
+		number uint64
+	}
+
+	missingBlocks := make([]blockJob, 0, len(uniqueBlocks))
+	for hash, number := range uniqueBlocks {
+		if timestamp, ok := s.getCachedBlockTimestamp(hash); ok {
+			result[hash] = timestamp
 			continue
 		}
-		missingBlocks = append(missingBlocks, blockNumber)
+		missingBlocks = append(missingBlocks, blockJob{hash: hash, number: number})
 	}
 
 	if len(missingBlocks) == 0 {
 		return result, nil
-	}
-
-	type blockJob struct {
-		blockNumber uint64
 	}
 
 	workerCount := s.cfg.RPCConcurrency
@@ -913,7 +1016,7 @@ func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[u
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	fetched := make(map[uint64]int64, len(missingBlocks))
+	fetched := make(map[string]cachedBlockTimestamp, len(missingBlocks))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
@@ -935,25 +1038,32 @@ func (s *Service) loadBlockTimestamps(ctx context.Context, logs []rpcLog) (map[u
 				return
 			}
 
-			block, err := s.rpc.getBlockByNumber(workerCtx, job.blockNumber)
+			// Fetching by number checks the logged block against the
+			// canonical one: a block replaced after eth_getLogs and before
+			// this fetch fails the pass instead of committing an orphan.
+			block, err := s.rpc.getBlockByNumber(workerCtx, job.number)
 			if err != nil {
-				setErr(fmt.Errorf("load block %d: %w", job.blockNumber, err))
+				setErr(fmt.Errorf("load block %d (%s): %w", job.number, job.hash, err))
+				return
+			}
+			if !strings.EqualFold(block.Hash, job.hash) {
+				setErr(fmt.Errorf("block %d is now %s, not the logged %s; the chain reorged during the scan", job.number, block.Hash, job.hash))
 				return
 			}
 
 			timestampUint, err := parseHexUint64(block.Timestamp)
 			if err != nil {
-				setErr(fmt.Errorf("parse block %d timestamp %q: %w", job.blockNumber, block.Timestamp, err))
+				setErr(fmt.Errorf("parse block %d timestamp %q: %w", job.number, block.Timestamp, err))
 				return
 			}
 			timestampInt64, err := toInt64(timestampUint)
 			if err != nil {
-				setErr(fmt.Errorf("convert block %d timestamp %d: %w", job.blockNumber, timestampUint, err))
+				setErr(fmt.Errorf("convert block %d timestamp %d: %w", job.number, timestampUint, err))
 				return
 			}
 
 			mu.Lock()
-			fetched[job.blockNumber] = timestampInt64
+			fetched[job.hash] = cachedBlockTimestamp{number: job.number, timestamp: timestampInt64}
 			mu.Unlock()
 		}
 	}
@@ -968,7 +1078,7 @@ enqueue:
 		select {
 		case <-workerCtx.Done():
 			break enqueue
-		case jobs <- blockJob{blockNumber: missingBlocks[i]}:
+		case jobs <- missingBlocks[i]:
 		}
 	}
 	close(jobs)
@@ -979,44 +1089,44 @@ enqueue:
 	}
 
 	s.storeBlockTimestamps(fetched)
-	for blockNumber, timestamp := range fetched {
-		result[blockNumber] = timestamp
+	for hash, block := range fetched {
+		result[hash] = block.timestamp
 	}
 
 	return result, nil
 }
 
-func (s *Service) getCachedBlockTimestamp(blockNumber uint64) (int64, bool) {
+func (s *Service) getCachedBlockTimestamp(hash string) (int64, bool) {
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 
-	timestamp, ok := s.blockTimestampCache[blockNumber]
-	return timestamp, ok
+	block, ok := s.blockTimestampCache[hash]
+	return block.timestamp, ok
 }
 
-func (s *Service) storeBlockTimestamps(values map[uint64]int64) {
+func (s *Service) storeBlockTimestamps(values map[string]cachedBlockTimestamp) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 
-	for blockNumber, timestamp := range values {
-		s.blockTimestampCache[blockNumber] = timestamp
+	for hash, block := range values {
+		s.blockTimestampCache[hash] = block
 	}
 
 	if len(s.blockTimestampCache) <= blockTimestampCacheMaxEntries {
 		return
 	}
 
-	keys := make([]uint64, 0, len(s.blockTimestampCache))
-	for blockNumber := range s.blockTimestampCache {
-		keys = append(keys, blockNumber)
+	hashes := make([]string, 0, len(s.blockTimestampCache))
+	for hash := range s.blockTimestampCache {
+		hashes = append(hashes, hash)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		return keys[i] < keys[j]
+	sort.Slice(hashes, func(i, j int) bool {
+		return s.blockTimestampCache[hashes[i]].number < s.blockTimestampCache[hashes[j]].number
 	})
 
 	toRemove := len(s.blockTimestampCache) - blockTimestampCacheMaxEntries
 	for i := 0; i < toRemove; i++ {
-		delete(s.blockTimestampCache, keys[i])
+		delete(s.blockTimestampCache, hashes[i])
 	}
 }
 
