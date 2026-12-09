@@ -591,7 +591,8 @@ func (s *Service) fetchLogChunk(ctx context.Context, fromBlock uint64, toBlock u
 
 // indexRange stores the canonical events of [fromBlock, toBlock] in place of
 // every stored row from fromBlock up, and moves the cursor to toBlock, in one
-// transaction.
+// transaction. When a logged userOp is already stored below fromBlock, it
+// starts over from that block instead (never below the start block).
 func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint64) error {
 	if fromBlock > toBlock {
 		return fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
