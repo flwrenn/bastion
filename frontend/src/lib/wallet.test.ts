@@ -102,6 +102,8 @@ describe('finding installed wallets', () => {
 		const { provider } = extension('ok', ALICE);
 		announce(page, { uuid: '1', name: 'No provider' }, undefined);
 		announce(page, { uuid: '2' }, provider);
+		announce(page, { uuid: '4', name: 'No on' }, { ...provider, on: undefined });
+		announce(page, { uuid: '5', name: 'No off' }, { ...provider, removeListener: undefined });
 		announce(page, { name: 'No id' }, provider);
 		page.dispatchEvent(new CustomEvent('eip6963:announceProvider'));
 		announce(page, { uuid: '3', name: 'Tracker', icon: 'https://example.com/x.png' }, provider);
@@ -262,11 +264,9 @@ describe('using the picked wallet', () => {
 	it('stops listening to a wallet after leaving it', async () => {
 		const first = extension('MetaMask', ALICE);
 		await wallet.connect(first.wallet);
+		expect(first.events.eventNames()).toEqual(['accountsChanged', 'chainChanged']);
 		wallet.disconnect();
-		await wallet.connect(extension('Rabby', BOB).wallet);
-		first.events.emit('accountsChanged', []);
-		first.events.emit('chainChanged', '0x1');
-		expect(wallet).toMatchObject({ address: BOB, correctChain: true });
+		expect(first.events.eventNames()).toEqual([]);
 	});
 
 	it('shows why a connection failed when the extension rejects with a plain object', async () => {

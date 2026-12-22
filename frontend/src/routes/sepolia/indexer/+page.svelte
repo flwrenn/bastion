@@ -30,7 +30,7 @@
 		if (feed.pages) lost = false;
 	});
 
-	const answered = $derived(feed.stats !== null || feed.operations.length > 0);
+	const answered = $derived(feed.stats !== null || feed.pages > 0 || feed.operations.length > 0);
 	const view = $derived.by(() => {
 		if (!configured) return 'missing';
 		if (lost) return 'unreachable';

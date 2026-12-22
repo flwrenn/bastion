@@ -121,7 +121,7 @@ export function readMessage(
 			reading: padded ? `${target}, plus a stray byte` : target,
 			note: padded
 				? 'The address is right, but a byte that must be zero is not.'
-				: `The app chose the ${target.toLowerCase()}. The permission is for the counter.`,
+				: `The app chose the ${target.toLowerCase()}. The owner allowed only the counter.`,
 			check: 2,
 			shown: [TARGET[0], null, ADDRESS_START, null, TARGET[1] - 2, TARGET[1] - 1]
 		},
@@ -162,7 +162,7 @@ export function readMessage(
 			note: moved
 				? 'A check that looks at a fixed position sees the allowed function here. Solidity would run a different one.'
 				: length
-					? 'What the contract is asked to do. The permission is to ask the counter to add one.'
+					? 'What the contract is asked to do. The owner allowed only “Add one”.'
 					: 'These bytes say “Add one”, but the declared length leaves them out of the call.',
 			check: 6,
 			shown: range(ACTION)

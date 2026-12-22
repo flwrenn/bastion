@@ -16,7 +16,7 @@ Behind the playground are a Solidity account and factory, and a Go service that 
 
 ## Try it
 
-You need [Foundry](https://getfoundry.sh/), [Node.js](https://nodejs.org/) 22.13 or later, [pnpm](https://pnpm.io/) 9.15 or later, and [`jq`](https://jqlang.org/).
+You need [Foundry](https://getfoundry.sh/), [Node.js](https://nodejs.org/) 22 (22.13 or later) or 24, [pnpm](https://pnpm.io/) 9.15 or later, and [`jq`](https://jqlang.org/).
 
 ```sh
 git clone --recurse-submodules https://github.com/flwrenn/bastion.git
@@ -142,7 +142,7 @@ bastion/
 ## Prerequisites
 
 - [Foundry](https://getfoundry.sh/) (forge, cast, anvil)
-- [Node.js](https://nodejs.org/) 22.13 or later (CI uses 24) and [pnpm](https://pnpm.io/) 9.15 or later. `pnpm install --frozen-lockfile` is tested with pnpm 9.15, 10, 11 and 12. CI uses 9.15.2.
+- [Node.js](https://nodejs.org/) 22 (22.13 or later) or 24 (CI uses 24) and [pnpm](https://pnpm.io/) 9.15 or later. `pnpm install --frozen-lockfile` is tested with pnpm 9.15, 10, 11 and 12. CI uses 9.15.2.
 - [Go](https://go.dev/) 1.25+
 - [Docker](https://docs.docker.com/get-docker/) + Compose v2 — required for `make db-up`; alternatively, use a host-level [PostgreSQL](https://www.postgresql.org/) 15+ and set `DATABASE_URL` yourself
 - [`jq`](https://jqlang.org/) — used by `make export-abis` and `make export-addresses` to parse Forge JSON, so `make build` and `make dev` need it. Install with `brew install jq` (macOS) or `apt install jq` (Debian/Ubuntu). The scripts fail fast with an install hint if it is missing.
