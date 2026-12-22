@@ -162,7 +162,7 @@ export function readMessage(
 			note: moved
 				? 'A check that looks at a fixed position sees the allowed function here. Solidity would run a different one.'
 				: length
-					? 'What the counter is asked to do. This key may only ask it to add one.'
+					? 'What the contract is asked to do. This key may only ask the counter to add one.'
 					: 'These bytes say “Add one”, but the length says to read nothing.',
 			check: 6,
 			shown: range(ACTION)
