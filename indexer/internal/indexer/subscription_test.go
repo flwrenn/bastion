@@ -28,6 +28,8 @@ func (s *stubHeadSubscription) Next(ctx context.Context) error {
 	return s.nextFn(ctx)
 }
 
+func (s *stubHeadSubscription) Ping(context.Context) error { return nil }
+
 func (s *stubHeadSubscription) Close() error {
 	s.closed = true
 	if s.closeFn != nil {
@@ -195,20 +197,20 @@ func TestRunHeadSubscriptionLoopSkipsWhenContextCanceled(t *testing.T) {
 	service.runHeadSubscriptionLoop(ctx, wakeCh)
 }
 
-func TestSubscriptionConnectTimeoutDefaultsWhenRequestTimeoutInvalid(t *testing.T) {
+func TestSubscriptionTimeoutDefaultsWhenRequestTimeoutInvalid(t *testing.T) {
 	t.Parallel()
 
 	service := &Service{cfg: Config{RequestTimeout: 0}}
-	if got := service.subscriptionConnectTimeout(); got != defaultRequestTimeout {
+	if got := service.subscriptionTimeout(); got != defaultRequestTimeout {
 		t.Fatalf("expected default request timeout %s, got %s", defaultRequestTimeout, got)
 	}
 }
 
-func TestSubscriptionConnectTimeoutUsesRequestTimeout(t *testing.T) {
+func TestSubscriptionTimeoutUsesRequestTimeout(t *testing.T) {
 	t.Parallel()
 
 	service := &Service{cfg: Config{RequestTimeout: 7 * time.Second}}
-	if got := service.subscriptionConnectTimeout(); got != 7*time.Second {
+	if got := service.subscriptionTimeout(); got != 7*time.Second {
 		t.Fatalf("expected request timeout %s, got %s", 7*time.Second, got)
 	}
 }
@@ -296,5 +298,41 @@ func TestHeadSubscriptionReconnectsWhenPeerGoesSilent(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("no wake-up %s; the node saw %d connection(s)", head, node.connections.Load())
 		}
+	}
+}
+
+// A chain that produces no block for a while is not a dead connection: as long
+// as the peer answers pings, the subscription stays up and still delivers.
+func TestHeadSubscriptionStaysConnectedOnQuietChain(t *testing.T) {
+	t.Parallel()
+
+	newBlock := make(chan struct{})
+	node := newHeadNode(t, func(ctx context.Context, conn *websocket.Conn, _ int32) {
+		conn.CloseRead(ctx)
+		select {
+		case <-newBlock:
+			_ = conn.Write(ctx, websocket.MessageText, []byte(newHeadNotification))
+		case <-ctx.Done():
+		}
+		<-ctx.Done()
+	})
+	wakeCh := startHeadSubscriptionLoop(t, node, 200*time.Millisecond)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for node.pings.Load() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the node saw %d ping(s), want at least 3", node.pings.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(newBlock)
+
+	select {
+	case <-wakeCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no wake-up for the block after the quiet period")
+	}
+	if got := node.connections.Load(); got != 1 {
+		t.Errorf("the node saw %d connections, want 1", got)
 	}
 }

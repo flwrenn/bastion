@@ -17,6 +17,8 @@ const (
 
 type headSubscription interface {
 	Next(ctx context.Context) error
+	// Ping waits for the peer's pong, which only a concurrent Next can read.
+	Ping(ctx context.Context) error
 	Close() error
 }
 
@@ -120,6 +122,10 @@ func (s *websocketHeadSubscription) Next(ctx context.Context) error {
 
 		return nil
 	}
+}
+
+func (s *websocketHeadSubscription) Ping(ctx context.Context) error {
+	return s.conn.Ping(ctx)
 }
 
 func (s *websocketHeadSubscription) Close() error {
