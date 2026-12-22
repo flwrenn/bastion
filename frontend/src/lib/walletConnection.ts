@@ -59,9 +59,9 @@ export class Connection {
 		);
 	}
 
-	/** Prompt for a move to Sepolia if needed, and tell whether the extension is there. */
-	async moveToSepolia(): Promise<boolean> {
-		if ((await this.#readChain()) === sepolia.id) return true;
+	/** Prompt for a move to Sepolia if needed. `chainId` then tells where the extension is. */
+	async moveToSepolia(): Promise<void> {
+		if ((await this.#readChain()) === sepolia.id) return;
 		const chainId = numberToHex(sepolia.id);
 		try {
 			await this.ask((p) =>
@@ -84,7 +84,7 @@ export class Connection {
 				})
 			);
 		}
-		return (await this.#readChain()) === sepolia.id;
+		await this.#readChain();
 	}
 
 	#readChain() {

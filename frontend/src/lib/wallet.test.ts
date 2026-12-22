@@ -188,7 +188,11 @@ describe('using the picked wallet', () => {
 		}
 	);
 
-	it.each(waits)(
+	// The last account each task reads. Earlier ones are read again, so they prove nothing.
+	it.each([
+		['connect', 6],
+		['changeAccount', 2]
+	] as const)(
 		'believes a reported account over an older answer, in %s at wait %i',
 		async (task, at) => {
 			const { metamask, before } = await prepare(task);
@@ -204,6 +208,24 @@ describe('using the picked wallet', () => {
 			expect(wallet.client?.account.address).toBe(BOB);
 		}
 	);
+
+	it.each([
+		['connect', 5],
+		['connect', 6],
+		['switchNetwork', 4]
+	] as const)('notices that the wallet left Sepolia during %s at wait %i', async (task, at) => {
+		const { metamask, before } = await prepare(task);
+		metamask.pause.at = before + at;
+		const run = tasks[task](metamask.wallet);
+		await vi.waitFor(() => expect(metamask.calls).toHaveLength(before + at));
+
+		metamask.state.chain = '0x1';
+		metamask.events.emit('chainChanged', '0x1');
+		metamask.pause.release();
+		await run;
+		expect(wallet).toMatchObject({ connected: task !== 'connect', correctChain: false });
+		expect(wallet.error).toContain('switch to the Sepolia');
+	});
 
 	it.each(['connect', 'changeAccount'] as const)(
 		'ends with no wallet when %s finds no account',
