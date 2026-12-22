@@ -7,11 +7,14 @@
 	let {
 		playground,
 		selected,
-		onselect
+		onselect,
+		onback
 	}: {
 		playground: Playground;
 		selected: Field | null;
 		onselect: (field: Field | null) => void;
+		/** Leave the selected field. The button for it goes away, so the caller moves the focus. */
+		onback: () => void;
 	} = $props();
 
 	let allBytes: AllBytes;
@@ -67,7 +70,9 @@
 				<p class="stops">
 					{playground.run.checksRun > 2
 						? 'That check is gone, so the account reads on as if this were one call.'
-						: `The account stops here. The other ${unread} bytes are never read.`}
+						: playground.run.checksRun === 2
+							? `The account stops here. The other ${unread} bytes are never read.`
+							: 'The account refused the key first, so it read none of this.'}
 				</p>
 			{/if}
 		</div>
@@ -98,7 +103,7 @@
 	<footer>
 		{#if selected}
 			<p><strong>Line {playground.checks[selected.check]}.</strong> {selected.note}</p>
-			<button type="button" class="all" onclick={() => onselect(null)}>Back to the result</button>
+			<button type="button" class="all" onclick={onback}>Back to the result</button>
 		{:else if message.edited || message.appended}
 			<span class="swatch" aria-hidden="true"></span>
 			<p>

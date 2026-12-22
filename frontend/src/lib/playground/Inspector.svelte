@@ -93,6 +93,7 @@
 				playground.skip();
 				selection = field && { start: field.span[0], of: playground.sent };
 			}}
+			onback={() => press(() => (selection = null))}
 		/>
 	</div>
 

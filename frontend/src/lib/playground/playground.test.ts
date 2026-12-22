@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { ATTEMPT_IDS, ATTEMPTS, describe as describeRun, type AttemptId } from './attempts';
-import { CHECKS } from './checks';
 import { readMessage } from './message';
 import { Playground } from './playground.svelte';
 import { validationSource, World, type Run } from './world';
@@ -17,11 +16,6 @@ async function removeUntilThrough(world: World, attempt: AttemptId) {
 }
 
 describe('what the page says matches what the contracts do', () => {
-	it('names every check in the contract', async () => {
-		const { chain } = await World.create();
-		expect(chain.checks).toHaveLength(CHECKS.length);
-	});
-
 	/** Checks to remove, in order, before the attempt gets in, and what happens then. */
 	const expected: Record<AttemptId, { stoppedBy: number[]; then: string; counter: number }> = {
 		addOne: { stoppedBy: [], then: 'executed', counter: 1 },

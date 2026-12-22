@@ -27,8 +27,7 @@
 		else if (feed.status === 'connected') lost = false;
 	});
 	$effect(() => {
-		// Each answered stats request stores a new object.
-		if (feed.stats) lost = false;
+		if (feed.answers) lost = false;
 	});
 
 	const answered = $derived(feed.stats !== null || feed.operations.length > 0);

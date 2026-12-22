@@ -12,7 +12,7 @@
 		const focused = actions.contains(document.activeElement);
 		await action();
 		await tick();
-		if (focused && !actions.contains(document.activeElement)) {
+		if (focused && document.activeElement === document.body) {
 			actions.querySelector('button')?.focus({ preventScroll: true });
 		}
 	}

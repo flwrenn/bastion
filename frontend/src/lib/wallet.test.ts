@@ -161,6 +161,32 @@ describe('using the picked wallet', () => {
 		expect(wallet.selected?.name).toBe('Rabby');
 	});
 
+	it('does not ask a wallet the visitor left to add the network', async () => {
+		let refuse = (_: unknown) => {};
+		const slow = extension('Slow', ALICE, {
+			wallet_switchEthereumChain: () => new Promise((_, reject) => (refuse = reject))
+		});
+		slow.state.chain = '0x1';
+		const first = wallet.connect(slow.wallet);
+		await vi.waitFor(() => expect(slow.calls).toContain('wallet_switchEthereumChain'));
+		await wallet.connect(extension('Rabby', BOB).wallet);
+		refuse({ code: 4902 });
+		await first;
+		expect(slow.calls.at(-1)).toBe('wallet_switchEthereumChain');
+		expect(wallet.selected?.name).toBe('Rabby');
+	});
+
+	it('does not connect when the wallet takes its accounts back', async () => {
+		const metamask = extension('MetaMask', ALICE, { eth_accounts: () => [] });
+		metamask.state.chain = '0x1';
+		await wallet.connect(metamask.wallet);
+		expect(wallet).toMatchObject({
+			connected: false,
+			error: 'No account selected.',
+			pending: null
+		});
+	});
+
 	it('lets a second click on the same wallet wait for the first', async () => {
 		let approve = (_: string[]) => {};
 		const metamask = extension('MetaMask', ALICE, {

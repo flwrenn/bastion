@@ -425,7 +425,16 @@ export class LocalChain {
 		};
 	}
 
-	#call(to: EvmAddress, data: Hex, value = 0n): Promise<EVMResult> {
+	/** Run one transaction from the bundler. */
+	async #call(to: EvmAddress, data: Hex, value = 0n): Promise<EVMResult> {
+		const { journal, stateManager, precompiles } = this.#evm;
+		// `runCall` runs a message, not a transaction. Left alone, storage that one operation
+		// touched stays cheap for the next, and the EntryPoint charges too little gas.
+		await journal.cleanup();
+		stateManager.originalStorageCache.clear();
+		for (const warm of [...precompiles.keys(), BUNDLER.toString(), to.toString()]) {
+			journal.addAlwaysWarmAddress(warm);
+		}
 		return this.#evm.runCall({
 			caller: BUNDLER,
 			to,

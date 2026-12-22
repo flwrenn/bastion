@@ -23,12 +23,9 @@
 		playground.step === null ? routeOf(run) : routeUpTo(playground.step)
 	);
 
-	/**
-	 * Names the operation on show. The page repeats its first run once the contracts have
-	 * loaded, which must not send a visitor who is already walking back to the start.
-	 */
-	const shown = $derived([run.attempt, run.key, run.refusedAt, run.blockNumber].join());
-	let walk = $state.raw<{ of: string; stop: number } | null>(null);
+	/** Where the visitor walked to. It belongs to one operation they sent. */
+	const shown = $derived(playground.sent);
+	let walk = $state.raw<{ of: number; stop: number } | null>(null);
 	const position = $derived(walk?.of === shown ? walk.stop : openingStop(run));
 
 	/** While the checks are replayed, the panel keeps its place and follows along. */
@@ -181,12 +178,12 @@
 					{/if}
 				</div>
 				<div class="steps">
-					<button type="button" disabled={readAt === 0} onclick={() => go(readAt - 1)}>
+					<button type="button" aria-disabled={readAt === 0} onclick={() => go(readAt - 1)}>
 						Back
 					</button>
 					<button
 						type="button"
-						disabled={!travelling && readAt === route.last}
+						aria-disabled={!travelling && readAt === route.last}
 						onclick={() => go(readAt + 1)}
 					>
 						Next
@@ -652,13 +649,14 @@
 		box-shadow: inset 0 0 0 1px #b8c5da;
 	}
 
-	.steps button:hover:not(:disabled) {
+	.steps button:hover:not([aria-disabled='true']) {
 		color: var(--color-cobalt);
 		background: var(--color-cobalt-wash);
 		box-shadow: inset 0 0 0 1px var(--color-cobalt);
 	}
 
-	.steps button:disabled {
+	.steps button[aria-disabled='true'] {
+		cursor: default;
 		color: var(--color-mute);
 		background: var(--color-paper);
 		box-shadow: inset 0 0 0 1px var(--color-line);
