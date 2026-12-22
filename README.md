@@ -12,6 +12,7 @@ The home page is a playground where you attack the account. It runs this reposit
 
 - **It names the line that stopped you.** A live network reports `AA24 signature error` for almost every one of these attacks. The playground traces the running bytecode back to the line of `SmartAccount.sol` that refused the operation.
 - **You can take a check out.** Remove the check that blocked an attack, send the attack again, and see what the check was for.
+- **You can write your own.** Change any byte of the message, send it, and copy a link that repeats the attack for someone else.
 - **You are also the owner.** Revoke the key, move the clock past its expiry, or hand the account to a new owner. The call that worked a moment ago stops working.
 
 Behind the playground are a Solidity account and factory, and a Go service that indexes EntryPoint events into PostgreSQL and corrects its history when the chain replaces recent blocks. The pages under `/sepolia` drive the deployed contracts with a real wallet.
@@ -19,6 +20,8 @@ Behind the playground are a Solidity account and factory, and a Go service that 
 ## Try it
 
 [Open the playground](https://flwrenn.github.io/bastion/), click **Hide a call**, then **Remove this check and try again**.
+
+Or open [an attack someone wrote](https://flwrenn.github.io/bastion/#try=8v3jiwAAAAAAAAAAAAAAAOdPsLH5LNRvc5AcDbye90Ycvgr5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE0J3gigAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&without=1). It changes four bytes, and with one check missing it takes the account from its owner.
 
 To run it yourself, you need [Foundry](https://getfoundry.sh/), [Node.js](https://nodejs.org/) 22 (22.13 or later) or 24, [pnpm](https://pnpm.io/) 9.15 or later, and [`jq`](https://jqlang.org/).
 
@@ -38,7 +41,9 @@ To run the Sepolia pages and the indexer as well, follow [Quick Start](#quick-st
 - **The contracts are the compiled ones.** `make export-abis` copies the creation bytecode of the factory, `Counter`, and `FaucetToken` from the Forge build. The EntryPoint and its `SenderCreator` are the runtime bytecode that `eth_getCode` returns on Sepolia, installed at the same addresses. A test pins their hashes.
 - **Every attempt is a signed UserOp.** The page signs it with a key it generated and passes it to `EntryPoint.handleOps`. The contracts decide the outcome, and no outcome is scripted.
 - **Lines come from the source map.** While an operation runs, the page records which instructions of `SmartAccount` execute and maps them to lines with the compiler's source map. The last `return` in the validation functions is the line it shows.
-- **Removing a check edits the bytecode.** The page replaces the body of that `if` with a jump to its end. The condition still runs, and every other byte stays as compiled.
+- **Removing a check edits the bytecode.** The page replaces the body of that `if` with a jump to its end. The condition still runs, so the page can tell which missing check would have refused a message. Every other byte stays as compiled.
+- **A break-in is undone.** When an operation changes the owner, the keys, or the balance, the page shows it and then puts the state back, so one attack cannot spoil the next.
+- **A link holds the message, not the result.** It carries the bytes and the missing checks. Whoever opens it runs the attack on their own copy of the contracts.
 
 The local chain has no bundler and no paymaster, and fees are zero. It mines one block for each operation that the EntryPoint accepts.
 
@@ -348,7 +353,7 @@ After each step's title, bold text is text shown in the UI, without any trailing
 - **Reorgs deeper than confirmations + rewind window.** The indexer only rescans `INDEXER_REORG_WINDOW` blocks below its cursor, so it cannot see a deeper fork: an operation dropped there stays in the database. An operation the fork re-includes in a block the indexer still scans (at or above the cursor minus the window) is handled. EntryPoint consumes the nonce, so a `userOpHash` appears at most once on a canonical chain, and the fork reaches at least as deep as the stored inclusion: the commit rescans from that block (never below `INDEXER_START_BLOCK`), and the newer inclusion replaces every stored row of that operation. A re-inclusion below that point is missed like a drop. Detecting deep forks would need stored block hashes per indexed block.
 - **Reorgs during a scan.** A reorg that lands between the indexer's RPC calls can still commit an orphan's events. The hash check skips blocks already cached and can't see a block replaced after its header is read, and the duplicate check only catches an operation the fork re-includes in the same commit. The orphan stays if the indexer moves past the rewind window before it sees the fork. The same race can cost canonical rows. If the fork changes again while a commit rescans from a re-included operation's stored block, the commit can read part of the range from each fork and drop rows it never saw. And an orphan that re-includes an operation stored below `INDEXER_START_BLOCK` (after the start block was raised) deletes that row, which no rescan reaches. A rescan from a stored block also commits in one transaction however far back the block is, and a chain of such re-inclusions re-reads the range once per step.
 - **Single EntryPoint on a single chain.** The indexer is configured for one `ENTRYPOINT` on one `RPC_URL`. Scaling to multiple contracts or chains would need a worker-per-chain model sharing the Postgres instance — orthogonal to the rest of the design, but not implemented.
-- **No browser tests.** Vitest covers the in-browser chain, every attack, and how the page reads a message (`make frontend-test`). No automated test drives the pages. The Sepolia pages rely on the manual [Demo Walkthrough](#demo-walkthrough).
+- **No browser tests.** Vitest covers the in-browser chain, every attack, random messages, and how the page reads them (`make frontend-test`). No automated test drives the pages. The Sepolia pages rely on the manual [Demo Walkthrough](#demo-walkthrough).
 
 ## Running Tests
 
