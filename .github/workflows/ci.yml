@@ -127,6 +127,13 @@ jobs:
         working-directory: frontend
         run: pnpm run check
 
+      # Runs the compiled contracts in the in-browser chain, so a contract change
+      # that breaks the playground fails here.
+      - name: Test
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: pnpm run test
+
       - name: Build
         if: ${{ !cancelled() }}
         working-directory: frontend
