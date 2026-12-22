@@ -57,7 +57,8 @@
 		<button type="button" class="all" onclick={() => allBytes.open()}>All bytes</button>
 	</header>
 
-	{#key playground.run}
+	<!-- Rebuilt for each operation sent, so its changed bytes land again. -->
+	{#key playground.sent}
 		<div class="row head">
 			{#each message.head as item (item.span[0])}
 				{@render field(item, true)}

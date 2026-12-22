@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { prefersReducedMotion } from 'svelte/motion';
 	import { ATTEMPTS, type AttemptId } from './attempts';
 	import { CHECKS } from './checks';
 	import MessageStrip from './MessageStrip.svelte';
@@ -17,9 +18,13 @@
 	const step = $derived(playground.step);
 	const removedLines = $derived(playground.removed.map((index) => playground.checks[index]));
 
-	/** The part of the message the visitor is reading about. It belongs to one run. */
-	let selection = $state.raw<{ field: Field; of: typeof run } | null>(null);
-	const selected = $derived(selection?.of === run && step === null ? selection.field : null);
+	/** The part of the message being read about, by its first byte. It belongs to one operation. */
+	let selection = $state.raw<{ start: number; of: number } | null>(null);
+	const selected = $derived.by((): Field | null => {
+		if (selection?.of !== playground.sent || step !== null) return null;
+		const { head, tail, detour } = playground.message;
+		return [...head, ...tail, ...detour].find(({ span }) => span[0] === selection?.start) ?? null;
+	});
 
 	const line = $derived.by(() => {
 		if (selected) return playground.checks[selected.check];
@@ -78,7 +83,7 @@
 			{selected}
 			onselect={(field) => {
 				playground.skip();
-				selection = field && { field, of: run };
+				selection = field && { start: field.span[0], of: playground.sent };
 			}}
 		/>
 	</div>
@@ -98,9 +103,14 @@
 			<p class="reason">{verdict.reason}</p>
 			<div class="detail">
 				<span>
-					Line {run.line}, reached in {run.duration < 1 ? 'under 1' : Math.round(run.duration)} ms
+					Line {run.line}. {playground.live ? 'Ran' : 'Recorded'} in {Math.max(
+						1,
+						Math.round(run.duration)
+					)} ms.
 				</span>
-				<button type="button" class="quiet" onclick={() => playground.replay()}>Replay</button>
+				{#if !prefersReducedMotion.current}
+					<button type="button" class="quiet" onclick={() => playground.replay()}>Replay</button>
+				{/if}
 			</div>
 			{#if run.error}
 				<p class="network">
@@ -123,7 +133,10 @@
 		{/if}
 		{#if playground.status === 'failed'}
 			<p class="weakened" role="alert">
-				The contracts could not load, so nothing ran. Check your connection and try again.
+				{playground.live
+					? 'That did not run. Something failed inside the page.'
+					: 'The contracts could not load. This is a run recorded when the page was built.'}
+				<button type="button" onclick={() => location.reload()}>Reload the page</button>
 			</p>
 		{/if}
 		<p class="sr-only" role="status">

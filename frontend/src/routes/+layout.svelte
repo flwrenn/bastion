@@ -2,7 +2,6 @@
 	import './layout.css';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import favicon from '$lib/assets/favicon.svg';
 	import Brand from '$lib/components/Brand.svelte';
 
 	let { children } = $props();
@@ -11,8 +10,6 @@
 	const link =
 		'underline-offset-4 hover:underline aria-[current]:text-ink aria-[current]:underline';
 </script>
-
-<svelte:head><link rel="icon" href={favicon} /></svelte:head>
 
 <div class="mx-auto max-w-[1450px] px-4 pb-16 sm:px-6 lg:px-14">
 	<header class="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-5 lg:py-7">

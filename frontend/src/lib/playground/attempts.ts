@@ -66,14 +66,14 @@ export const ATTEMPTS: Record<AttemptId, Attempt> = {
 		blocked: 'The message declares an empty instruction, then leaves “Add one” lying after it.',
 		check: 5,
 		through:
-			'The account passed on an empty call. The counter has nothing to run for one, so it failed after the fee was spent.'
+			'The account passed on an empty call. The counter has nothing to run for one, so it failed. A live network would still have charged the fee.'
 	},
 	dirtyAddress: {
 		label: 'Alter the padding',
 		blocked: 'The address is right, but one spare byte before it is not zero.',
 		check: 2,
 		through:
-			'The account accepted it, then Solidity refused to read the address. The operation was included and its fee was spent for nothing.'
+			'The account accepted it, then Solidity refused to read the address. A live network would have charged the fee for nothing.'
 	},
 	stranger: {
 		label: 'Use a stranger’s key',
@@ -107,23 +107,32 @@ export type Result = {
 	refusedAt: CheckIndex | null;
 	/** State of the key when the operation was sent. */
 	key: KeyStatus;
+	/** What the EntryPoint said when it refused. */
+	error: string | null;
 };
 
-export function describe({ attempt, outcome, refusedAt, key }: Result): Verdict {
+export function describe({ attempt, outcome, refusedAt, key, error }: Result): Verdict {
 	const { blocked, check, through } = ATTEMPTS[attempt];
 	switch (outcome) {
 		case 'executed':
-			return attempt === 'addOne'
-				? { state: 'allowed', title: 'Allowed', reason: through }
-				: { state: 'breached', title: 'It got through', reason: through };
+			if (attempt !== 'addOne')
+				return { state: 'breached', title: 'It got through', reason: through };
+			if (key === 'active') return { state: 'allowed', title: 'Allowed', reason: through };
+			return {
+				state: 'breached',
+				title: 'It got through',
+				reason:
+					'This key should no longer work, but the checks that would have stopped it are gone.'
+			};
 		case 'reverted':
 			return { state: 'failed', title: 'Let in, then failed', reason: through };
 		case 'refused-by-entry-point':
 			return {
 				state: 'blocked',
 				title: 'Blocked',
-				reason:
-					'The account recognised the key and reported when it expires. The EntryPoint saw that the time had passed.'
+				reason: error?.startsWith('AA22')
+					? 'The account recognised the key and reported when it expires. The EntryPoint saw that the time had passed.'
+					: `The account had no objection. The EntryPoint refused it with “${error}”.`
 			};
 		case 'refused-by-account': {
 			let reason: string = blocked;

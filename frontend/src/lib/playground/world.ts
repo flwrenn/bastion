@@ -27,8 +27,9 @@ export type Run = {
 	line: number;
 	/** How many checks ran before it was settled. */
 	checksRun: number;
-	gasUsed: number;
-	/** Real time the contracts took, in milliseconds. */
+	/** As the EntryPoint reports it, or null when the operation was refused. */
+	gasUsed: number | null;
+	/** Real time from signing to verdict, in milliseconds. */
 	duration: number;
 	/** Local block that includes it, or null when it was refused. */
 	blockNumber: number | null;
@@ -95,7 +96,8 @@ export class World {
 				? this.allowedCall
 				: attacks[attempt]({
 						contracts: chain.contracts,
-						accomplice: this.#stranger.address
+						// A new one each time: the account refuses to register a key twice.
+						accomplice: newAccount().address
 					});
 
 		const started = performance.now();
@@ -107,7 +109,7 @@ export class World {
 			callData,
 			key,
 			...settle(operation, chain.checks),
-			gasUsed: Number(operation.gasUsed),
+			gasUsed: operation.gasUsed === null ? null : Number(operation.gasUsed),
 			duration,
 			blockNumber: operation.blockNumber === null ? null : Number(operation.blockNumber),
 			counter: Number(await chain.counterOf(account))

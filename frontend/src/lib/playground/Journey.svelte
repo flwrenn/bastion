@@ -124,11 +124,11 @@
 						data-out={i === STOPS.length - 1 ? roadDown : roadTo(i + 1)}
 						style:--n={i + 1}
 						style:--row={rowOf(i)}
-						aria-selected={i === position}
+						aria-selected={i === readAt}
 						aria-controls="journey-reading"
-						tabindex={i === position ? 0 : -1}
-						disabled={state === 'unreached'}
-						onclick={() => go(i)}
+						tabindex={i === readAt ? 0 : -1}
+						aria-disabled={state === 'unreached'}
+						onclick={() => state !== 'unreached' && go(i)}
 					>
 						<span class="mark" aria-hidden="true"></span>
 						<span class="label">
@@ -151,7 +151,7 @@
 				class="reading"
 				role="tabpanel"
 				id="journey-reading"
-				aria-labelledby="journey-stop-{position}"
+				aria-labelledby="journey-stop-{readAt}"
 				data-road={position === STOPS.length - 1 ? roadDown : roadTo(position + 1)}
 			>
 				<div class="what">
@@ -469,7 +469,11 @@
 		font-weight: 600;
 	}
 
-	.stop:hover:not(:disabled) .label {
+	.stop[aria-disabled='true'] {
+		cursor: default;
+	}
+
+	.stop:hover:not([aria-disabled='true']) .label {
 		background: var(--color-cobalt-wash);
 	}
 

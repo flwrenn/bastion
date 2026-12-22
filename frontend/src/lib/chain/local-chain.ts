@@ -97,7 +97,8 @@ export type Operation = {
 	outcome: Outcome;
 	validation: Validation;
 	events: ChainEvent[];
-	gasUsed: bigint;
+	/** Gas the EntryPoint charged for, as its event reports it. Null when it was refused. */
+	gasUsed: bigint | null;
 	/** Block that included it, or null when it was refused. */
 	blockNumber: bigint | null;
 	/** Chain time when it was sent, in unix seconds. */
@@ -311,11 +312,23 @@ export class LocalChain {
 		functionName: name;
 		args?: args;
 	}): Promise<ContractFunctionReturnType<abi, 'view' | 'pure', name, args>> {
+		return this.#exclusive(() => this.#read(parameters));
+	}
+
+	/** {@link read}, for callers that already hold the chain. */
+	async #read<
+		const abi extends Abi,
+		name extends ContractFunctionName<abi, 'view' | 'pure'>,
+		const args extends ContractFunctionArgs<abi, 'view' | 'pure', name>
+	>(parameters: {
+		address: Address;
+		abi: abi;
+		functionName: name;
+		args?: args;
+	}): Promise<ContractFunctionReturnType<abi, 'view' | 'pure', name, args>> {
 		const { address, ...call } = parameters;
 		const data = encodeFunctionData(call as Parameters<typeof encodeFunctionData>[0]);
-		const { execResult } = await this.#exclusive(() =>
-			this.#call(createAddressFromString(address), data)
-		);
+		const { execResult } = await this.#call(createAddressFromString(address), data);
 		if (execResult.exceptionError) {
 			throw new Error(
 				`Reading ${String(call.functionName)} failed: ${execResult.exceptionError.error}`
@@ -333,8 +346,13 @@ export class LocalChain {
 	}
 
 	/** Sign an operation and put it through `EntryPoint.handleOps`, as a bundler would. */
-	async send({ signer, account, callData, deployFor }: SendParameters): Promise<Operation> {
-		const nonce = await this.read({
+	send(parameters: SendParameters): Promise<Operation> {
+		// The nonce has to stay current until the EntryPoint checks it.
+		return this.#exclusive(() => this.#send(parameters));
+	}
+
+	async #send({ signer, account, callData, deployFor }: SendParameters): Promise<Operation> {
+		const nonce = await this.#read({
 			address: this.contracts.entryPoint,
 			abi: entryPoint07Abi,
 			functionName: 'getNonce',
@@ -344,7 +362,8 @@ export class LocalChain {
 			sender: account,
 			nonce,
 			callData,
-			callGasLimit: 1_000_000n,
+			// The EntryPoint charges a tenth of whatever is left of this, so it stays near the need.
+			callGasLimit: 200_000n,
 			verificationGasLimit: 1_000_000n,
 			preVerificationGas: 50_000n,
 			maxFeePerGas: 0n,
@@ -372,42 +391,40 @@ export class LocalChain {
 			args: [[toPackedUserOperation({ ...unsigned, signature })], BUNDLER.toString() as Address]
 		});
 
-		return this.#exclusive(async () => {
-			const timestamp = this.#time;
-			this.#trace = [];
-			let result: EVMResult;
-			let trace: SourceSpan[];
-			try {
-				result = await this.#call(createAddressFromString(this.contracts.entryPoint), handleOps);
-			} finally {
-				trace = this.#trace;
-				this.#trace = null;
-			}
+		const timestamp = this.#time;
+		this.#trace = [];
+		let result: EVMResult;
+		let trace: SourceSpan[];
+		try {
+			result = await this.#call(createAddressFromString(this.contracts.entryPoint), handleOps);
+		} finally {
+			trace = this.#trace;
+			this.#trace = null;
+		}
 
-			const { execResult } = result;
-			const events = decodeEvents(execResult.logs ?? []);
-			const outcome = execResult.exceptionError
-				? refusal(bytesToHex(execResult.returnValue))
-				: inclusion(events);
-			if (outcome.status !== 'refused') {
-				this.#blockNumber += 1n;
-				this.#time += SECONDS_PER_BLOCK;
-			}
+		const { execResult } = result;
+		const events = decodeEvents(execResult.logs ?? []);
+		const outcome = execResult.exceptionError
+			? refusal(bytesToHex(execResult.returnValue))
+			: inclusion(events);
+		if (outcome.status !== 'refused') {
+			this.#blockNumber += 1n;
+			this.#time += SECONDS_PER_BLOCK;
+		}
 
-			return {
-				hash,
-				sender: account,
-				signer: signer.address,
-				nonce,
-				callData,
-				outcome,
-				validation: summarise(trace),
-				events,
-				gasUsed: execResult.executionGasUsed,
-				blockNumber: outcome.status === 'refused' ? null : this.#blockNumber,
-				timestamp
-			};
-		});
+		return {
+			hash,
+			sender: account,
+			signer: signer.address,
+			nonce,
+			callData,
+			outcome,
+			validation: summarise(trace),
+			events,
+			gasUsed: chargedGas(events),
+			blockNumber: outcome.status === 'refused' ? null : this.#blockNumber,
+			timestamp
+		};
 	}
 
 	#call(to: EvmAddress, data: Hex, value = 0n): Promise<EVMResult> {
@@ -463,6 +480,11 @@ function decodeEvents(logs: [Uint8Array, Uint8Array[], Uint8Array][]): ChainEven
 			return [];
 		}
 	});
+}
+
+function chargedGas(events: ChainEvent[]): bigint | null {
+	const result = events.find((event) => event.name === 'UserOperationEvent');
+	return (result?.args.actualGasUsed as bigint | undefined) ?? null;
 }
 
 function inclusion(events: ChainEvent[]): Outcome {

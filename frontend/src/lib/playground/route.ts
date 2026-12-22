@@ -147,7 +147,8 @@ export function readStop(
 	/** The account keeps nothing about such a key: no contract, no function, no expiry. */
 	const unknownKey = run.attempt === 'stranger' || run.key === 'revoked' || run.key === 'replaced';
 	const succeeded = run.outcome === 'executed';
-	const gas = { label: 'Gas used', value: run.gasUsed.toLocaleString('en-US') };
+	const gas =
+		run.gasUsed === null ? [] : [{ label: 'Gas used', value: run.gasUsed.toLocaleString('en-US') }];
 	const network = run.error ? [{ label: 'Network says', value: run.error }] : [];
 
 	switch (stop.kind) {
@@ -233,7 +234,7 @@ export function readStop(
 				facts: [
 					...(target ? [{ label: 'Contract', value: target.reading }] : []),
 					{ label: 'Your counter now', value: String(run.counter) },
-					gas
+					...gas
 				],
 				lines: []
 			};

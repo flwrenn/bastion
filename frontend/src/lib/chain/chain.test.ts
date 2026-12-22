@@ -230,6 +230,21 @@ it('includes an operation whose call reverts, and reports the revert data', asyn
 	expect(second.outcome.status === 'reverted' && second.outcome.revertData).not.toBe('0x');
 });
 
+it('reports the gas the EntryPoint charged, which is what the indexer stores', async () => {
+	const context = { contracts: world.chain.contracts, accomplice: ACCOMPLICE };
+	const included = await world.asKey(allowedCall(world.chain.contracts));
+	const event = included.events.find(({ name }) => name === 'UserOperationEvent');
+	expect(included.gasUsed).toBe(event?.args.actualGasUsed);
+	expect((await world.asKey(attacks.sendEther(context))).gasUsed).toBeNull();
+});
+
+it('gives operations sent at the same moment their own nonces', async () => {
+	const call = allowedCall(world.chain.contracts);
+	const operations = await Promise.all([world.asKey(call), world.asKey(call), world.asKey(call)]);
+	expect(operations.map(({ outcome }) => outcome.status)).toEqual(Array(3).fill('executed'));
+	expect(await world.chain.counterOf(world.account)).toBe(3n);
+});
+
 it('keeps operations sent at the same moment from corrupting each other', async () => {
 	const { chain, account } = world;
 	const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
