@@ -10,6 +10,7 @@ import { LocalChain, type Operation } from './local-chain';
 
 const NOW = 1_800_000_000;
 const HOUR = 3600;
+const ACCOMPLICE = '0x00000000000000000000000000000000000000AC' as const;
 
 const sourceLines = artifacts.smartAccount.source.split('\n');
 /** The `if` guarding a refusal, so a test names the check instead of a line number. */
@@ -83,7 +84,7 @@ describe('attacks with a valid session key', () => {
 		dirtyAddress: 'if (bytes32(callData[4:36]) !=',
 		wrongFunction: 'if (innerSelector != sk.allowedSelector)',
 		sendEther: 'if (uint256(bytes32(callData[36:68])) != 0)',
-		promoteItself: 'if (callData.length < 136 || bytes4(callData[:4]) != this.execute.selector)',
+		registerKey: 'if (callData.length < 136 || bytes4(callData[:4]) != this.execute.selector)',
 		batch: 'if (callData.length < 136 || bytes4(callData[:4]) != this.execute.selector)',
 		smuggle: 'if (uint256(bytes32(callData[68:100])) != 0x60)',
 		emptyCall: 'if (dataLen < 4 || dataLen > callData.length - 132)'
@@ -92,10 +93,10 @@ describe('attacks with a valid session key', () => {
 	it.each(Object.entries(guards) as [AttackName, string][])(
 		'%s is refused by its own check and changes nothing',
 		async (name, guard) => {
-			const { chain, account, sessionKey } = world;
+			const { chain, account } = world;
 			const block = chain.blockNumber;
 			const operation = await world.asKey(
-				attacks[name]({ contracts: chain.contracts, sessionKey: sessionKey.address })
+				attacks[name]({ contracts: chain.contracts, accomplice: ACCOMPLICE })
 			);
 			expect(operation.outcome).toEqual({
 				status: 'refused',
@@ -110,13 +111,26 @@ describe('attacks with a valid session key', () => {
 		}
 	);
 
+	it('registerKey would work if the owner signed it', async () => {
+		const { chain, owner, account } = world;
+		const callData = attacks.registerKey({ contracts: chain.contracts, accomplice: ACCOMPLICE });
+		expect((await world.asKey(callData, owner)).outcome).toEqual({ status: 'executed' });
+		const [target] = await chain.read({
+			address: account,
+			abi: SmartAccountAbi,
+			functionName: 'sessionKeys',
+			args: [ACCOMPLICE]
+		});
+		expect(target.toLowerCase()).toBe(chain.contracts.faucetToken);
+	});
+
 	it.each(['wrongFunction', 'smuggle', 'batch'] as const)(
 		'%s would work if the owner signed it, so the check is what stops it',
 		async (name) => {
-			const { chain, owner, account, sessionKey } = world;
+			const { chain, owner, account } = world;
 			const callData = attacks[name]({
 				contracts: chain.contracts,
-				sessionKey: sessionKey.address
+				accomplice: ACCOMPLICE
 			});
 			const operation = await world.asKey(callData, owner);
 			expect(operation.outcome).toEqual({ status: 'executed' });
@@ -140,8 +154,8 @@ describe('removing a check', () => {
 	});
 
 	it('lets through exactly the attack that check was stopping', async () => {
-		const { chain, account, sessionKey } = world;
-		const context = { contracts: chain.contracts, sessionKey: sessionKey.address };
+		const { chain, account } = world;
+		const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
 		await chain.removeChecks([lineOf('!= 0x60) {')]);
 
 		expect((await world.asKey(attacks.sendEther(context))).outcome.status).toBe('refused');
@@ -159,8 +173,8 @@ describe('removing a check', () => {
 		['emptyCall', 'dataLen < 4', null],
 		['dirtyAddress', 'bytes32(callData[4:36]) !=', null]
 	] as const)('%s without its check', async (name, check, nextGuard) => {
-		const { chain, sessionKey } = world;
-		const context = { contracts: chain.contracts, sessionKey: sessionKey.address };
+		const { chain } = world;
+		const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
 		await chain.removeChecks([lineOf(check)]);
 		const operation = await world.asKey(attacks[name](context));
 		if (nextGuard) expect(guardOf(operation)).toContain(nextGuard);
@@ -217,8 +231,8 @@ it('includes an operation whose call reverts, and reports the revert data', asyn
 });
 
 it('keeps operations sent at the same moment from corrupting each other', async () => {
-	const { chain, account, sessionKey } = world;
-	const context = { contracts: chain.contracts, sessionKey: sessionKey.address };
+	const { chain, account } = world;
+	const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
 	const [ok, refused, count] = await Promise.all([
 		world.asKey(allowedCall(chain.contracts)),
 		world.asKey(attacks.sendEther(context)),
