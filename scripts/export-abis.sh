@@ -34,3 +34,29 @@ EOF
 done
 
 echo "done: $count ABIs written to $FRONTEND_ABIS/"
+
+# The in-browser chain (frontend/src/lib/chain) deploys this bytecode and uses the
+# source map to name the Solidity line that accepted or refused an operation.
+# The map's offsets are only valid against the exact source text it was compiled from.
+artifacts=$(jq -n \
+  --slurpfile account "$CONTRACTS_OUT/SmartAccount.sol/SmartAccount.json" \
+  --slurpfile factory "$CONTRACTS_OUT/SmartAccountFactory.sol/SmartAccountFactory.json" \
+  --slurpfile counter "$CONTRACTS_OUT/Counter.sol/Counter.json" \
+  --slurpfile token "$CONTRACTS_OUT/FaucetToken.sol/FaucetToken.json" \
+  --rawfile source contracts/src/SmartAccount.sol \
+  '{
+    creationCode: {
+      factory: $factory[0].bytecode.object,
+      counter: $counter[0].bytecode.object,
+      faucetToken: $token[0].bytecode.object
+    },
+    smartAccount: {
+      source: $source,
+      sourceId: $account[0].id,
+      sourceMap: $account[0].deployedBytecode.sourceMap
+    }
+  }')
+
+printf 'export const artifacts = %s as const;\n' "$artifacts" > "$FRONTEND_ABIS/artifacts.ts"
+
+echo "exported bytecode and source map"

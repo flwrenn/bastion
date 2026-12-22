@@ -1,24 +1,30 @@
 <script lang="ts">
 	import './layout.css';
 	import { resolve } from '$app/paths';
-	import favicon from '$lib/assets/favicon.svg';
-	import ConnectButton from '$lib/components/ConnectButton.svelte';
+	import { page } from '$app/state';
+	import Brand from '$lib/components/Brand.svelte';
 
 	let { children } = $props();
+
+	const onSepolia = $derived(page.route.id?.startsWith('/sepolia') ?? false);
+	const link =
+		'underline-offset-4 hover:underline aria-[current]:text-ink aria-[current]:underline';
 </script>
 
-<svelte:head><link rel="icon" href={favicon} /></svelte:head>
-
-<div class="flex min-h-screen flex-col bg-zinc-900 text-zinc-100">
-	<header class="flex items-center justify-between border-b border-zinc-800 px-6 py-4">
-		<nav class="flex items-center gap-6">
-			<a href={resolve('/')} class="text-lg font-semibold tracking-tight">Bastion</a>
-			<a href={resolve('/session')} class="text-sm text-zinc-400 hover:text-zinc-200">Session</a>
-			<a href={resolve('/indexer')} class="text-sm text-zinc-400 hover:text-zinc-200">Indexer</a>
+<div class="mx-auto max-w-[1450px] px-4 pb-16 sm:px-6 lg:px-14">
+	<header class="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-5 lg:py-7">
+		<a href={resolve('/')} class="flex items-center gap-2.5 rounded-sm"><Brand /></a>
+		<nav class="flex items-center gap-5 text-[15px] font-semibold text-mute sm:gap-7">
+			<a href={resolve('/')} class={link} aria-current={onSepolia ? undefined : 'page'}>
+				Playground
+			</a>
+			<a href={resolve('/sepolia')} class={link} aria-current={onSepolia ? 'page' : undefined}>
+				On Sepolia
+			</a>
+			<a href="https://github.com/flwrenn/bastion" class={link}>Source</a>
 		</nav>
-		<ConnectButton />
 	</header>
-	<main class="flex-1 px-6 py-8">
+	<main>
 		{@render children()}
 	</main>
 </div>

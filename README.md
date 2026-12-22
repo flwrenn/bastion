@@ -2,9 +2,43 @@
 
 [![CI](https://github.com/flwrenn/bastion/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/flwrenn/bastion/actions/workflows/ci.yml)
 
-ERC-4337 smart account system with session key support and an EVM event indexer, sharing a single SvelteKit frontend.
+Bastion is an Ethereum smart account that can lend an app a limited key. The key can call one function on one contract until a set time, and the owner can revoke it earlier.
 
-Built with Foundry (Solidity), Go (`net/http`), and SvelteKit 2 (Svelte 5, viem, permissionless.js).
+[![The playground after a blocked attack. The message the app signed is split into labelled bytes, beside the line of Solidity that refused it.](docs/playground.png)](#try-it)
+
+The home page is a playground where you attack the account. It runs this repository's compiled contracts in your browser, behind the EntryPoint v0.7 bytecode that is deployed on Sepolia. It needs no wallet, RPC endpoint, or API key.
+
+- **It names the line that stopped you.** A live network reports `AA24 signature error` for almost every one of these attacks. The playground traces the running bytecode back to the line of `SmartAccount.sol` that refused the operation.
+- **You can take a check out.** Remove the check that blocked an attack, send the attack again, and see what the check was for.
+- **You are also the owner.** Revoke the key, move the clock past its expiry, or hand the account to a new owner. The call that worked a moment ago stops working.
+
+Behind the playground are a Solidity account and factory, and a Go service that indexes EntryPoint events into PostgreSQL and corrects its history when the chain replaces recent blocks. The pages under `/sepolia` drive the deployed contracts with a real wallet.
+
+## Try it
+
+You need [Foundry](https://getfoundry.sh/), [Node.js](https://nodejs.org/) 22 (22.13 or later) or 24, [pnpm](https://pnpm.io/) 9.15 or later, and [`jq`](https://jqlang.org/).
+
+```sh
+git clone --recurse-submodules https://github.com/flwrenn/bastion.git
+cd bastion
+(cd frontend && pnpm install)
+make frontend-dev   # Compiles the contracts, then serves http://localhost:5173
+```
+
+Click **Hide a call**, then **Remove this check and try again**.
+
+To run the Sepolia pages and the indexer as well, follow [Quick Start](#quick-start).
+
+## How the playground works
+
+`frontend/src/lib/chain/` is an Ethereum chain that lives in the page, built on the [EthereumJS](https://github.com/ethereumjs/ethereumjs-monorepo) EVM.
+
+- **The contracts are the compiled ones.** `make export-abis` copies the creation bytecode of the factory, `Counter`, and `FaucetToken` from the Forge build. The EntryPoint and its `SenderCreator` are the runtime bytecode that `eth_getCode` returns on Sepolia, installed at the same addresses. A test pins their hashes.
+- **Every attempt is a signed UserOp.** The page signs it with a key it generated and passes it to `EntryPoint.handleOps`. The contracts decide the outcome, and no outcome is scripted.
+- **Lines come from the source map.** While an operation runs, the page records which instructions of `SmartAccount` execute and maps them to lines with the compiler's source map. The last `return` in the validation functions is the line it shows.
+- **Removing a check edits the bytecode.** The page replaces the body of that `if` with a jump to its end. The condition still runs, and every other byte stays as compiled.
+
+The local chain has no bundler and no paymaster, and fees are zero. It mines one block for each operation that the EntryPoint accepts.
 
 ## Architecture
 
@@ -26,11 +60,11 @@ Built with Foundry (Solidity), Go (`net/http`), and SvelteKit 2 (Svelte 5, viem,
 
 **Part 2, EVM indexer.** A Go service reads `UserOperationEvent`, `AccountDeployed`, and `UserOperationRevertReason` logs from the EntryPoint v0.7 contract. It stores all three in PostgreSQL. The REST API and the WebSocket feed serve one record per UserOp, with its deployment flag and revert reason joined in when present, and the REST API also serves aggregate stats.
 
-**Shared frontend.** A SvelteKit app with three pages. `/` connects the wallet, deploys the account, and runs the owner flows, including session-key registration. `/session` sends UserOps signed by a session key. `/indexer` shows the indexer's live feed and stats.
+**Shared frontend.** A SvelteKit app, prerendered to static files. `/` is the playground. `/sepolia` connects the wallet, deploys the account, and runs the owner flows, including session-key registration. `/sepolia/session` sends UserOps signed by a session key. `/sepolia/indexer` shows the indexer's live feed and stats.
 
 ## Quick Start
 
-Get from clone to all services running against Sepolia in under 10 minutes. First install the tools in [Prerequisites](#prerequisites) (Foundry, Node + pnpm, Go, Docker or a local Postgres, and `jq`).
+Run every service against Sepolia, in under 10 minutes from a clone. The playground needs none of this. See [Try it](#try-it). First install the tools in [Prerequisites](#prerequisites) (Foundry, Node + pnpm, Go, Docker or a local Postgres, and `jq`).
 
 ### 0. From a fresh clone
 
@@ -75,7 +109,8 @@ make db-up          # Postgres via docker compose
 make dev            # Compiles contracts, exports ABIs, then starts indexer + frontend
 ```
 
-- Frontend: http://localhost:5173
+- Playground: http://localhost:5173
+- Sepolia pages: http://localhost:5173/sepolia
 - Indexer API: http://localhost:3001
 
 Running a fresh deployment is **not** required — the Sepolia addresses in the status table below are live and verified. If you do want to redeploy, `make forge-deploy` handles build, broadcast, and Etherscan verification in one step (requires `ETHERSCAN_API_KEY` and `DEPLOYER_PRIVATE_KEY`).
@@ -95,9 +130,10 @@ bastion/
 │   └── internal/         # api/, db/ (with SQL migrations), indexer/, numconv/
 ├── frontend/             # SvelteKit 2 app shared by both parts
 │   └── src/
-│       ├── routes/       # Pages: / (owner flows), /session, /indexer
-│       └── lib/          # Wallet and account state, UserOp helpers, indexer feed client, components, ABIs (generated, git-ignored), addresses.ts
-├── scripts/              # export-abis.sh, export-addresses.sh
+│       ├── routes/       # Pages: / (playground), /sepolia (owner flows), /sepolia/session, /sepolia/indexer
+│       └── lib/          # chain/ (in-browser chain), playground/ (home page), wallet and account state, UserOp helpers, indexer feed client, components, ABIs and bytecode (generated, git-ignored), addresses.ts
+├── docs/                 # Images for this README
+├── scripts/              # export-abis.sh (ABIs, bytecode, source map), export-addresses.sh
 ├── .github/workflows/    # CI and repository automation
 ├── docker-compose.yml    # Local Postgres for make db-up
 └── Makefile              # Targets for all three components
@@ -106,7 +142,7 @@ bastion/
 ## Prerequisites
 
 - [Foundry](https://getfoundry.sh/) (forge, cast, anvil)
-- [Node.js](https://nodejs.org/) 22.13 or later (CI uses 24) and [pnpm](https://pnpm.io/) 9.15 or later. `pnpm install --frozen-lockfile` is tested with pnpm 9.15, 10, 11 and 12. CI uses 9.15.2.
+- [Node.js](https://nodejs.org/) 22 (22.13 or later) or 24 (CI uses 24) and [pnpm](https://pnpm.io/) 9.15 or later. `pnpm install --frozen-lockfile` is tested with pnpm 9.15, 10, 11 and 12. CI uses 9.15.2.
 - [Go](https://go.dev/) 1.25+
 - [Docker](https://docs.docker.com/get-docker/) + Compose v2 — required for `make db-up`; alternatively, use a host-level [PostgreSQL](https://www.postgresql.org/) 15+ and set `DATABASE_URL` yourself
 - [`jq`](https://jqlang.org/) — used by `make export-abis` and `make export-addresses` to parse Forge JSON, so `make build` and `make dev` need it. Install with `brew install jq` (macOS) or `apt install jq` (Debian/Ubuntu). The scripts fail fast with an install hint if it is missing.
@@ -125,7 +161,7 @@ forge test -vvv   # Run tests
 
 ### Frontend
 
-The frontend imports contract ABIs that are generated, not committed. Generate them from the repo root before the first `pnpm dev`, `pnpm build` or `pnpm check`:
+The frontend imports contract ABIs and bytecode that are generated, not committed. Generate them from the repo root before the first `pnpm dev`, `pnpm build` or `pnpm check`:
 
 ```sh
 make export-abis  # Compile contracts, write frontend/src/lib/contracts/*.ts
@@ -135,6 +171,12 @@ pnpm dev          # Dev server on http://localhost:5173
 ```
 
 `make frontend-dev` and `make frontend-build` export the ABIs for you.
+
+`make frontend-build` writes a static site to `frontend/build/`, which any static host can serve. These variables apply at build time:
+
+- `BASE_PATH`: the path the site is served under, such as `/bastion`. Leave it unset for a domain root.
+- `SITE_ORIGIN`: the origin of the site, such as `https://example.com`. Set it to give shared links a preview image.
+- `PUBLIC_PIMLICO_API_KEY` and `PUBLIC_INDEXER_URL`: only the pages under `/sepolia` use them. Every visitor can read both, so restrict the Pimlico key to your domain.
 
 ### Indexer
 
@@ -158,7 +200,7 @@ Optional indexer env vars:
 - `INDEXER_CONFIRMATIONS` — confirmation lag before indexing (default `3`)
 - `INDEXER_REORG_WINDOW` — blocks below the cursor rescanned whenever the safe head has moved past it (default = confirmations)
 - `INDEXER_POLL_INTERVAL` — polling interval (default `4s`)
-- `INDEXER_REQUEST_TIMEOUT` — per-RPC request timeout (default `15s`)
+- `INDEXER_REQUEST_TIMEOUT` — per-RPC request timeout (default `15s`). With `WS_RPC_URL` set, it is also the time between pings on the new-head subscription and the time allowed for each reply; a peer that stops answering is dropped and reconnected
 - `INDEXER_RPC_CONCURRENCY` — max concurrent RPC calls for tx/block enrichment (default `8`)
 - `INDEXER_RPC_RESPONSE_MAX_BYTES` — max RPC response size before adaptive range splitting (default `8388608`)
 - `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`)
@@ -227,11 +269,11 @@ All four project contracts are deployed and verified on Sepolia. Addresses are c
 
 ## Demo Walkthrough
 
-This walkthrough runs every flow in the app against Sepolia. Finish [Quick Start](#quick-start) first. The Pimlico paymaster sponsors every UserOp, so the connected wallet needs no Sepolia ETH.
+This walkthrough runs every flow on the `/sepolia` pages. Finish [Quick Start](#quick-start) first. The Pimlico paymaster sponsors every UserOp, so the connected wallet needs no Sepolia ETH.
 
 ### Prerequisites
 
-- A browser wallet that injects `window.ethereum`, such as MetaMask or Rabby. The account needs no funds.
+- A browser wallet extension, such as MetaMask or Rabby. The account needs no funds.
 - A Pimlico API key in `PUBLIC_PIMLICO_API_KEY`, on a plan that sponsors Sepolia UserOps.
 - The indexer, the frontend, and Postgres running locally. Quick Start covers this.
 
@@ -239,7 +281,7 @@ This walkthrough runs every flow in the app against Sepolia. Finish [Quick Start
 
 After each step's title, bold text is text shown in the UI, without any trailing colon. The steps assume a wallet that has not run the demo before. Each owner-signed step opens a wallet signature request for the UserOp hash (`personal_sign`), not a transaction.
 
-1. **Connect the wallet.** Open `http://localhost:5173/` and click **Connect Wallet**. If the wallet is on another network, the app asks it to switch to Sepolia with `wallet_switchEthereumChain`, or to add Sepolia with `wallet_addEthereumChain`. Approve the request. Under **Dashboard**, **Address** shows your wallet address and **Network** shows `Sepolia`.
+1. **Connect the wallet.** Open `http://localhost:5173/sepolia` and click your wallet under **Connect a wallet to start**. The page lists every installed extension that supports [EIP-6963](https://eips.ethereum.org/EIPS/eip-6963). If none does, it offers `window.ethereum` as **Browser wallet**. If the wallet is on another network, the app asks it to switch to Sepolia with `wallet_switchEthereumChain`, or to add Sepolia with `wallet_addEthereumChain`. Approve the request. Under **Wallet**, **Extension** names the wallet, **Address** shows your wallet address, and **Network** shows `Sepolia`. To use another account in the same extension, click **Change account**. To use another extension, click **Disconnect** first.
 
 2. **Read the counterfactual address.** Under **Smart Account**, the card shows **Account Address**, which the app gets from `SmartAccountFactory.getAddress(owner, 0)`. **Status** reads **Not deployed** because `eth_getCode` returns `0x` for that address. The address is known before any code exists there. The **Interact** and **Session Keys** sections appear only after deployment. The salt is always `0`, so each wallet has one account. If this wallet has deployed it before, **Status** already reads **Deployed** and there is no **Deploy Account** button: skip to step 4.
 
@@ -255,29 +297,28 @@ After each step's title, bold text is text shown in the UI, without any trailing
    - **Allowed Function**: `increment()`
    - **Valid for (minutes)**: keep `60`, or enter a whole number from 1 to 10080 (7 days)
 
-   The key's `validAfter` is the moment you click **Register Key**, and `validUntil` is that moment plus the minutes you entered. Use `Counter` with `increment()` for this walkthrough. A key for `transfer(address,uint256)` registers, but `/session` runs only functions without arguments. A key for `claim()` runs, but step 5 started the account's one-hour cooldown, so the claim fails until the hour passes.
+   The key's `validAfter` is the moment you click **Register Key**, and `validUntil` is that moment plus the minutes you entered. Use `Counter` with `increment()` for this walkthrough. A key for `transfer(address,uint256)` registers, but `/sepolia/session` runs only `increment()` and `claim()`. A key for `claim()` runs, but step 5 started the account's one-hour cooldown, so the claim fails until the hour passes.
 
 7. **Register the key.** Click **Register Key** and sign. The UserOp's `callData` is `registerSessionKey(key, target, selector, validAfter, validUntil)` itself, not an `execute` call. The EntryPoint calls the function directly, so `onlyOwnerOrEntryPoint` passes. An `execute` call from the account to itself would revert, because the inner call's `msg.sender` is the account. The contract emits `SessionKeyAdded`, and the key appears under **Registered Keys** with the status **Active**. Click **Copy private key** if you have not copied it yet. The list exists only in page memory, so reloading the tab loses the list and the private key.
 
-8. **Load the key on `/session`.** Open `http://localhost:5173/session` in a new tab. This page does not use the wallet. Fill in the form:
+8. **Load the key on `/sepolia/session`.** Open `http://localhost:5173/sepolia/session` in a new tab. This page does not use the wallet. Fill in the form:
 
-   - **SmartAccount Address**: the full account address. The **Account Address** on `/` is shortened, so click it and copy the full address from Etherscan.
+   - **SmartAccount Address**: the account address. To copy it, click **Copy address** under **Smart Account** on `/sepolia`.
    - **Session Key Private Key**: the private key from step 6.
 
    Click **Load Session Key**. The page derives the key's address from the private key and reads `sessionKeys(keyAddress)` and `owner()` from the account. The **Session Key Permissions** card shows **Allowed Target**, **Allowed Function**, **Valid From**, **Valid Until**, and **Status** reads **Active**. If the account has no entry for the key, the page shows `No session key registered for this address on the SmartAccount`.
 
 9. **Execute with the session key.** Click **Execute increment()**. The page signs the UserOp with the session key, so the wallet shows no request, and Pimlico sponsors it. The call is `execute(counter, 0, 0xd09de08a)`. During `validateUserOp`, the account recovers the signer and passes it to `_validateSessionKey`, which looks up the key and checks that the outer call is `execute`, the target is the allowed target, the value is 0, the `bytes` argument uses the standard `0x60` offset and a valid length, and the inner selector is the allowed selector. It returns `validAfter` and `validUntil` in the validation data, and the EntryPoint rejects the UserOp outside that window. **UserOp** and **Tx** links appear when the UserOp lands.
 
-10. **Revoke the key.** Go back to the first tab. Under **Registered Keys**, click **Revoke** and sign. The UserOp calls `revokeSessionKey(key)` directly. The contract deletes the entry and emits `SessionKeyRevoked`, and the status changes to **Revoked**. On `/session`, click **Load Session Key** again. The page now shows `No session key registered for this address on the SmartAccount`. A UserOp signed by the revoked key fails validation, because `_validateSessionKey` returns `SIG_VALIDATION_FAILED` for a signer with no entry.
+10. **Revoke the key.** Go back to the first tab. Under **Registered Keys**, click **Revoke** and sign. The UserOp calls `revokeSessionKey(key)` directly. The contract deletes the entry and emits `SessionKeyRevoked`, and the status changes to **Revoked**. On `/sepolia/session`, click **Load Session Key** again. The page now shows `No session key registered for this address on the SmartAccount`. A UserOp signed by the revoked key fails validation, because `_validateSessionKey` returns `SIG_VALIDATION_FAILED` for a signer with no entry.
 
-11. **Watch the indexer.** Open `http://localhost:5173/indexer`. To watch your own UserOps arrive, open it in another tab before step 3. The status next to **Indexer Live Feed** reads **Live** while the WebSocket is open. It reads **Polling (REST)** while the page falls back to polling the REST API every 5 seconds. On open, the table loads the 50 newest UserOps the indexer has stored. It then adds each new UserOp from the feed at the top and keeps at most 200. On a busy EntryPoint, UserOps from earlier steps can already be outside those 50. To list them, call `GET /api/operations?sender=<account address>&limit=100` on the indexer. The default page size is 20 and the maximum is 100. Use `offset` for older pages. Your UserOps show your account in **Sender** and Pimlico's paymaster with a **Sponsored** badge. The step 3 UserOp also has a **Deployed** badge. Each row links the sender, block, and transaction to Etherscan. The stats tiles (**Total UserOps**, **Success Rate**, **Sponsored**, **Accounts Deployed**, and **Unique Senders**) refresh every 30 seconds and count every UserOp the indexer has stored. The indexer stores every UserOp that the shared Sepolia EntryPoint emits, not only yours. With no saved cursor it starts at `INDEXER_START_BLOCK`. Otherwise it resumes from the cursor. **Sponsored** is the share of those UserOps that named a paymaster, so it can be below 100%.
+11. **Watch the indexer.** Open `http://localhost:5173/sepolia/indexer`. To watch your own UserOps arrive, open it in another tab before step 3. The status next to **Indexer Live Feed** reads **Live** while the WebSocket is open. It reads **Polling (REST)** while the page falls back to polling the REST API every 5 seconds. On open, the table loads the 50 newest UserOps the indexer has stored. It then adds each new UserOp from the feed at the top and keeps at most 200. On a busy EntryPoint, UserOps from earlier steps can already be outside those 50. To list them, call `GET /api/operations?sender=<account address>&limit=100` on the indexer. The default page size is 20 and the maximum is 100. Use `offset` for older pages. Your UserOps show your account in **Sender** and Pimlico's paymaster with a **Sponsored** badge. The step 3 UserOp also has a **Deployed** badge. Each row links the sender, block, and transaction to Etherscan. The stats tiles (**Total UserOps**, **Success Rate**, **Sponsored**, **Accounts Deployed**, and **Unique Senders**) refresh every 30 seconds and count every UserOp the indexer has stored. The indexer stores every UserOp that the shared Sepolia EntryPoint emits, not only yours. With no saved cursor it starts at `INDEXER_START_BLOCK`. Otherwise it resumes from the cursor. **Sponsored** is the share of those UserOps that named a paymaster, so it can be below 100%.
 
 12. **(Optional) Observe reorg resilience.** Kill the indexer mid-demo (`Ctrl-C` on `make indexer-dev` / `make dev`) and restart it. On boot it resumes from the persisted cursor. Once the safe head passes the cursor, it rewinds `INDEXER_REORG_WINDOW` blocks to re-index anything that might have reorged in that window. The feed catches back up without double-counting: `ReplaceEventsFromBlock` deletes every row from the start of the rewind upward, inserts the re-scanned blocks, and moves the cursor in one transaction, and the live feed only receives operations that transaction newly stored.
 
 ## Architecture Decisions
 
-One bullet per decision, in the order an evaluator is likely to ask about them.
-
+- **A chain in the page, not a hosted demo.** The playground could have sent its operations to Sepolia through a sponsored bundler. A visitor would need a wallet, or the site would spend from a public API key. Each operation would wait for a 12-second block, and a refusal would carry only the EntryPoint's error string. The local chain answers in milliseconds, spends nothing, and lets the page trace each instruction. The cost is the download of the EVM and the contracts, which starts after the first paint.
 - **Pimlico as bundler and paymaster.** One Pimlico URL serves both ERC-4337 v0.7 bundling and Sepolia gas sponsorship, and `permissionless.js` ships a Pimlico client (`createPimlicoClient`). Sponsorship goes through the ERC-7677 methods `pm_getPaymasterStubData` and `pm_getPaymasterData`, and gas prices come from `pimlico_getUserOperationGasPrice`. Running our own bundler would add a service to operate without showing anything new.
 - **Sepolia as the target chain.** Sepolia has the canonical v0.7 EntryPoint at `0x0000000071727De22E5E9d8BAf0edAc6f37da032`, Pimlico bundles and sponsors on it, and Etherscan verifies contracts on it.
 - **CREATE2 factory for SmartAccount deployment.** Counterfactual addresses let the UI show an account before it exists on-chain. The first UserOp carries the factory call, and the EntryPoint deploys the proxy in the same transaction. Deployment and a first action can share one signature. The demo keeps deployment as a separate step, an empty `execute`, so you can watch it happen.
@@ -303,14 +344,15 @@ One bullet per decision, in the order an evaluator is likely to ask about them.
 - **Reorgs deeper than confirmations + rewind window.** The indexer only rescans `INDEXER_REORG_WINDOW` blocks below its cursor, so it cannot see a deeper fork: an operation dropped there stays in the database. An operation the fork re-includes in a block the indexer still scans (at or above the cursor minus the window) is handled. EntryPoint consumes the nonce, so a `userOpHash` appears at most once on a canonical chain, and the fork reaches at least as deep as the stored inclusion: the commit rescans from that block (never below `INDEXER_START_BLOCK`), and the newer inclusion replaces every stored row of that operation. A re-inclusion below that point is missed like a drop. Detecting deep forks would need stored block hashes per indexed block.
 - **Reorgs during a scan.** A reorg that lands between the indexer's RPC calls can still commit an orphan's events. The hash check skips blocks already cached and can't see a block replaced after its header is read, and the duplicate check only catches an operation the fork re-includes in the same commit. The orphan stays if the indexer moves past the rewind window before it sees the fork. The same race can cost canonical rows. If the fork changes again while a commit rescans from a re-included operation's stored block, the commit can read part of the range from each fork and drop rows it never saw. And an orphan that re-includes an operation stored below `INDEXER_START_BLOCK` (after the start block was raised) deletes that row, which no rescan reaches. A rescan from a stored block also commits in one transaction however far back the block is, and a chain of such re-inclusions re-reads the range once per step.
 - **Single EntryPoint on a single chain.** The indexer is configured for one `ENTRYPOINT` on one `RPC_URL`. Scaling to multiple contracts or chains would need a worker-per-chain model sharing the Postgres instance — orthogonal to the rest of the design, but not implemented.
-- **No frontend test suite.** Deliberate scope choice — frontend behavior is covered by the manual [Demo Walkthrough](#demo-walkthrough). Contracts have Foundry tests, indexer has Go tests (`make test`).
+- **No browser tests.** Vitest covers the in-browser chain, every attack, and how the page reads a message (`make frontend-test`). No automated test drives the pages. The Sepolia pages rely on the manual [Demo Walkthrough](#demo-walkthrough).
 
 ## Running Tests
 
 ```sh
-make test          # forge test -vvv  +  go test ./...
-make forge-test    # contracts only
-make indexer-test  # indexer only
+make test           # the three suites below
+make forge-test     # contracts
+make indexer-test   # indexer
+make frontend-test  # the compiled contracts in the in-browser chain
 ```
 
 The indexer's Postgres integration tests, which include the reorg tests, skip unless `TEST_DATABASE_URL` is set. Each test creates its own schema and drops it afterwards, so the development database is safe to use:
@@ -326,6 +368,4 @@ The indexer's ABI decoders have fuzz targets. `go test` replays their seed corpu
 go test -run '^$' -fuzz '^FuzzDecodeHandleOpsInput$' -fuzztime 10m ./internal/indexer/
 ```
 
-CI runs the contract tests, the indexer tests against Postgres, and the frontend lint, type check, and build on every pull request. It fails if any Go test is skipped.
-
-The frontend has no automated test suite — see [Limitations & Trade-offs](#limitations--trade-offs). Verification there is manual via the [Demo Walkthrough](#demo-walkthrough).
+CI runs the contract tests, the indexer tests against Postgres, and the frontend lint, type check, tests, and build on every pull request. It fails if any Go test is skipped.

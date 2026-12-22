@@ -50,10 +50,10 @@ contract SmartAccount is BaseAccount, Initializable {
 
     event SmartAccountInitialized(IEntryPoint indexed entryPoint, address indexed owner);
 
-    /// @notice Emitted when the owner registers a new session key (exam spec name).
+    /// @notice Emitted when the owner registers a new session key.
     event SessionKeyAdded(address indexed key, uint256 expiry);
 
-    /// @notice Emitted when the owner revokes a session key (exam spec name).
+    /// @notice Emitted when the owner revokes a session key.
     event SessionKeyRevoked(address indexed key);
 
     /// @notice Emitted when ownership of the account is transferred.
