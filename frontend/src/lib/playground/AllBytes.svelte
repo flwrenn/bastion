@@ -1,7 +1,16 @@
 <script lang="ts">
+	import ByteInput from './ByteInput.svelte';
+	import { canGrow } from './draft';
 	import type { Message, Span } from './message';
+	import type { Playground } from './playground.svelte';
 
-	let { message }: { message: Message } = $props();
+	let {
+		playground,
+		message,
+		onsend
+	}: { playground: Playground; message: Message; onsend: () => void } = $props();
+
+	const writing = $derived(playground.draft !== null);
 
 	let dialog: HTMLDialogElement;
 
@@ -11,10 +20,14 @@
 
 	/** The named fields in order, with whatever lies between them as unnamed groups. */
 	const groups = $derived.by(() => {
-		const fields = [...message.head, ...message.tail, ...message.detour];
+		const fields = [...message.head, ...message.tail, ...message.detour].sort(
+			(a, b) => a.span[0] - b.span[0]
+		);
 		const found: { title: string; span: Span }[] = [];
 		let cursor = 0;
 		for (const { label, reading, span } of fields) {
+			// An offset can point back into bytes that another field already shows.
+			if (span[0] < cursor) continue;
 			if (span[0] > cursor) found.push({ title: 'Padding', span: [cursor, span[0]] });
 			found.push({ title: `${label}: ${reading}`, span });
 			cursor = span[1];
@@ -24,6 +37,11 @@
 		}
 		return found;
 	});
+
+	function send() {
+		dialog.close();
+		onsend();
+	}
 </script>
 
 <!-- A click on the dialog itself, not its contents, lands on the backdrop. -->
@@ -35,20 +53,46 @@
 	<div class="sheet">
 		<header>
 			<h2 id="all-bytes">All {message.bytes.length} bytes</h2>
-			<button type="button" onclick={() => dialog.close()}>Close</button>
+			<div class="buttons">
+				{#if writing}
+					<button type="button" class="send" onclick={send}>Send it</button>
+				{:else}
+					<button type="button" onclick={() => playground.edit()}>Edit</button>
+				{/if}
+				<button type="button" onclick={() => dialog.close()}>Close</button>
+			</div>
 		</header>
 		<p>
 			Each pair of characters is one byte, counted from zero. Yellow marks the bytes that differ
 			from “Add one”.
+			{#if writing}Type over any of them, or paste several at once.{/if}
 		</p>
-		{#each groups as { title, span } (span[0])}
-			<h3>{title} <span>{span[0]}–{span[1] - 1}</span></h3>
-			<code>
-				{#each message.bytes.slice(...span) as byte, i (i)}
-					{#if message.changed[span[0] + i]}<mark>{byte}</mark>{:else}<span>{byte}</span>{/if}
-				{/each}
-			</code>
-		{/each}
+		<div data-bytes>
+			{#each groups as { title, span } (span[0])}
+				<h3>{title} <span>{span[0]}–{span[1] - 1}</span></h3>
+				<code>
+					{#each message.bytes.slice(...span) as byte, i (i)}
+						{@const at = span[0] + i}
+						{#if writing}
+							<ByteInput
+								{at}
+								{byte}
+								changed={message.changed[at]}
+								onwrite={(at, hex) => playground.write(at, hex)}
+								onsend={send}
+							/>
+						{:else if message.changed[at]}<mark>{byte}</mark>{:else}<span>{byte}</span>{/if}
+					{/each}
+				</code>
+			{/each}
+		</div>
+		{#if writing}
+			<button
+				type="button"
+				disabled={!canGrow(message.bytes)}
+				onclick={() => playground.growDraft()}>Add 32 bytes at the end</button
+			>
+		{/if}
 	</div>
 </dialog>
 
@@ -76,11 +120,17 @@
 	header {
 		position: sticky;
 		top: 0;
+		z-index: 1;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		padding: 14px 0;
 		background: white;
+	}
+
+	.buttons {
+		display: flex;
+		gap: 8px;
 	}
 
 	h2 {
@@ -94,6 +144,16 @@
 		font-size: 14px;
 		font-weight: 600;
 		background: var(--color-paper);
+	}
+
+	button:disabled {
+		color: var(--color-mute);
+		cursor: not-allowed;
+	}
+
+	.send {
+		color: white;
+		background: var(--color-cobalt);
 	}
 
 	p {

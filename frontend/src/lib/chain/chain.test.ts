@@ -4,13 +4,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { artifacts } from '$lib/contracts/artifacts';
 import { FaucetTokenAbi } from '$lib/contracts/FaucetToken';
 import { SmartAccountAbi } from '$lib/contracts/SmartAccount';
-import { allowedCall, attacks, INCREMENT, type AttackName } from './attacks';
+import { ACCOMPLICE, allowedCall, attacks, INCREMENT, type AttackName } from './attacks';
 import { entryPointCode, senderCreatorCode } from './canonical';
 import { LocalChain, type Operation } from './local-chain';
 
 const NOW = 1_800_000_000;
 const HOUR = 3600;
-const ACCOMPLICE = '0x00000000000000000000000000000000000000AC' as const;
 
 const sourceLines = artifacts.smartAccount.source.split('\n');
 /** The `if` guarding a refusal, so a test names the check instead of a line number. */
@@ -95,9 +94,7 @@ describe('attacks with a valid session key', () => {
 		async (name, guard) => {
 			const { chain, account } = world;
 			const block = chain.blockNumber;
-			const operation = await world.asKey(
-				attacks[name]({ contracts: chain.contracts, accomplice: ACCOMPLICE })
-			);
+			const operation = await world.asKey(attacks[name](chain.contracts));
 			expect(operation.outcome).toEqual({
 				status: 'refused',
 				by: 'account',
@@ -113,7 +110,7 @@ describe('attacks with a valid session key', () => {
 
 	it('registerKey would work if the owner signed it', async () => {
 		const { chain, owner, account } = world;
-		const callData = attacks.registerKey({ contracts: chain.contracts, accomplice: ACCOMPLICE });
+		const callData = attacks.registerKey(chain.contracts);
 		expect((await world.asKey(callData, owner)).outcome).toEqual({ status: 'executed' });
 		const [target] = await chain.read({
 			address: account,
@@ -128,10 +125,7 @@ describe('attacks with a valid session key', () => {
 		'%s would work if the owner signed it, so the check is what stops it',
 		async (name) => {
 			const { chain, owner, account } = world;
-			const callData = attacks[name]({
-				contracts: chain.contracts,
-				accomplice: ACCOMPLICE
-			});
+			const callData = attacks[name](chain.contracts);
 			const operation = await world.asKey(callData, owner);
 			expect(operation.outcome).toEqual({ status: 'executed' });
 			expect(await chain.counterOf(account)).toBe(name === 'batch' ? 1n : 999n);
@@ -155,15 +149,30 @@ describe('removing a check', () => {
 
 	it('lets through exactly the attack that check was stopping', async () => {
 		const { chain, account } = world;
-		const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
 		await chain.removeChecks([lineOf('!= 0x60) {')]);
 
-		expect((await world.asKey(attacks.sendEther(context))).outcome.status).toBe('refused');
-		expect((await world.asKey(attacks.smuggle(context))).outcome).toEqual({ status: 'executed' });
+		expect((await world.asKey(attacks.sendEther(chain.contracts))).outcome.status).toBe('refused');
+		expect((await world.asKey(attacks.smuggle(chain.contracts))).outcome).toEqual({
+			status: 'executed'
+		});
 		expect(await chain.counterOf(account)).toBe(999n);
 
 		await chain.removeChecks([]);
-		expect((await world.asKey(attacks.smuggle(context))).outcome.status).toBe('refused');
+		expect((await world.asKey(attacks.smuggle(chain.contracts))).outcome.status).toBe('refused');
+	});
+
+	it('names every removed check that would have refused, and no other', async () => {
+		const { chain } = world;
+		const waivedBy = async (callData: Hex) => (await world.asKey(callData)).validation.waived;
+		await chain.removeChecks(chain.checks);
+		const [, single, target, , offset, , selector] = chain.checks;
+		expect(await waivedBy(allowedCall(chain.contracts))).toEqual([]);
+		expect(await waivedBy(attacks.smuggle(chain.contracts))).toEqual([offset]);
+		expect(await waivedBy(attacks.wrongContract(chain.contracts))).toEqual([target, selector]);
+		expect((await waivedBy(attacks.batch(chain.contracts)))[0]).toBe(single);
+
+		await chain.removeChecks([]);
+		expect(await waivedBy(attacks.smuggle(chain.contracts))).toEqual([]);
 	});
 
 	it('rejects a line that is not a check', async () => {
@@ -226,8 +235,7 @@ it('charges the gas a node charges for the same operations', async () => {
 		130460n,
 		115070n
 	]);
-	const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
-	expect((await world.asKey(attacks.sendEther(context))).gasUsed).toBeNull();
+	expect((await world.asKey(attacks.sendEther(chain.contracts))).gasUsed).toBeNull();
 });
 
 it('gives operations sent at the same moment their own nonces', async () => {
@@ -239,10 +247,9 @@ it('gives operations sent at the same moment their own nonces', async () => {
 
 it('keeps operations sent at the same moment from corrupting each other', async () => {
 	const { chain, account } = world;
-	const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
 	const [ok, refused, count, , funds] = await Promise.all([
 		world.asKey(allowedCall(chain.contracts)),
-		world.asKey(attacks.sendEther(context)),
+		world.asKey(attacks.sendEther(chain.contracts)),
 		chain.counterOf(account),
 		chain.fund(account, 5n),
 		chain.balanceOf(account),
@@ -252,4 +259,38 @@ it('keeps operations sent at the same moment from corrupting each other', async 
 	expect(guardOf(refused)).toContain('callData[36:68]');
 	expect(count).toBe(1n);
 	expect(funds).toBe(parseEther('1') + 5n);
+});
+
+it('forgets what an operation changed when asked to, but not that time passed', async () => {
+	const { chain, owner, account } = world;
+	const elsewhere = '0x00000000000000000000000000000000000000ff';
+	const pay = (undo: () => boolean) =>
+		chain.send({
+			signer: owner,
+			account,
+			callData: encodeFunctionData({
+				abi: SmartAccountAbi,
+				functionName: 'execute',
+				args: [elsewhere, 7n, '0x']
+			}),
+			undo
+		});
+	const block = chain.blockNumber;
+
+	expect(await pay(() => true)).toMatchObject({ outcome: { status: 'executed' }, spent: 7n });
+	expect(await chain.balanceOf(elsewhere)).toBe(0n);
+	expect(await chain.balanceOf(account)).toBe(parseEther('1'));
+	expect(chain.blockNumber).toBe(block + 1n);
+
+	expect((await pay(() => false)).outcome.status).toBe('executed');
+	expect(await chain.balanceOf(elsewhere)).toBe(7n);
+
+	// An `undo` that throws must not leave the chain half way.
+	await expect(
+		pay(() => {
+			throw new Error('no');
+		})
+	).rejects.toThrow('no');
+	expect(await chain.balanceOf(elsewhere)).toBe(7n);
+	expect((await world.asKey(allowedCall(chain.contracts))).outcome.status).toBe('executed');
 });

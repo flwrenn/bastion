@@ -1,5 +1,8 @@
 import { prefersReducedMotion } from 'svelte/motion';
-import { describe, type AttemptId, type KeyStatus } from './attempts';
+import type { Hex } from 'viem';
+import { describe, type KeyStatus, type KnownAttempt } from './attempts';
+import { grow, overwrite } from './draft';
+import { isLink, readLink, toLink } from './link';
 import { readMessage } from './message';
 import type { Run, World } from './world';
 
@@ -44,7 +47,19 @@ export class Playground {
 	/** `idle` until the contracts are loaded into the page. */
 	status = $state<'idle' | 'ready' | 'busy' | 'failed'>('idle');
 
+	/** The message being written, or null when none is. */
+	draft = $state.raw<string[] | null>(null);
+	/** True after opening a link that does not hold a whole message. */
+	badLink = $state(false);
+
 	message = $derived.by(() => readMessage(this.run, this.allowedCall, this.contracts));
+	/** What the draft would say, were it sent now. */
+	draftMessage = $derived.by(() => {
+		if (!this.draft) return null;
+		const callData = `0x${this.draft.join('')}` as const;
+		const run = { attempt: 'custom', key: this.keyStatus, callData } as const;
+		return readMessage(run, this.allowedCall, this.contracts);
+	});
 	verdict = $derived(describe(this.run));
 
 	#world: Promise<World> | null = null;
@@ -71,8 +86,60 @@ export class Playground {
 		return this.#act(async () => {});
 	}
 
-	try(attempt: AttemptId): Promise<void> {
+	try(attempt: KnownAttempt): Promise<void> {
 		return this.#visit((world) => this.#send(world, attempt));
+	}
+
+	/** Start writing a message from the one on show. */
+	edit(): void {
+		this.skip();
+		this.draft ??= this.message.bytes;
+	}
+
+	/** Overwrite bytes of the draft from a position on. */
+	write(at: number, hex: Hex): void {
+		if (this.draft) this.draft = overwrite(this.draft, at, hex);
+	}
+
+	/** Make room at the end of the draft. */
+	growDraft(): void {
+		if (this.draft) this.draft = grow(this.draft);
+	}
+
+	discardDraft(): void {
+		this.draft = null;
+	}
+
+	sendDraft(): Promise<void> {
+		const callData = `0x${(this.draft ?? this.message.bytes).join('')}` as const;
+		return this.#visit((world) =>
+			this.#send(world, { attempt: world.identify(callData), callData })
+		);
+	}
+
+	/** Send what a link holds. An address without one changes nothing. */
+	async open(hash: string): Promise<void> {
+		if (!isLink(hash)) return;
+		const shared = readLink(hash);
+		if (!shared) {
+			this.badLink = true;
+			return;
+		}
+		const { callData, removed } = shared;
+		await this.#visit(async (world) => {
+			await this.#setRemoved(world, removed);
+			await this.#send(world, { attempt: world.identify(callData), callData });
+		});
+	}
+
+	/**
+	 * The end of an address that repeats this run, or null when it could not: a link holds
+	 * the message, and not what the owner has done to the key since.
+	 */
+	get link(): string | null {
+		const { attempt, key, callData } = this.run;
+		if (attempt === 'stranger' || key !== 'active') return null;
+		return toLink({ callData, removed: this.removed });
 	}
 
 	replay(): void {
@@ -100,14 +167,14 @@ export class Playground {
 			// A second click must not remove the next check too.
 			if (run !== this.run || run.refusedAt === null) return;
 			await this.#setRemoved(world, [...this.removed, run.refusedAt]);
-			await this.#send(world, run.attempt);
+			await this.#send(world, run);
 		});
 	}
 
 	restoreChecks(): Promise<void> {
 		return this.#visit(async (world) => {
 			await this.#setRemoved(world, []);
-			await this.#send(world, this.run.attempt);
+			await this.#send(world, this.run);
 		});
 	}
 
@@ -130,8 +197,8 @@ export class Playground {
 		});
 	}
 
-	async #send(world: World, attempt: AttemptId): Promise<void> {
-		this.run = await world.attempt(attempt);
+	async #send(world: World, message: Parameters<World['attempt']>[0]): Promise<void> {
+		this.run = await world.attempt(message);
 		this.sent += 1;
 		this.replay();
 	}
@@ -144,6 +211,8 @@ export class Playground {
 	/** Something the visitor did, as opposed to the page loading. */
 	#visit(action: (world: World) => Promise<void>): Promise<void> {
 		this.waiting = !this.live;
+		this.draft = null;
+		this.badLink = false;
 		return this.#act(action);
 	}
 

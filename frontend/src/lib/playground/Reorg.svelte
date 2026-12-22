@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ATTEMPTS } from './attempts';
+	import { labelOf } from './attempts';
 	import type { Playground } from './playground.svelte';
 	import { advance, CONFIRMATIONS, record, REORG_WINDOW, type History } from './reorg';
 
@@ -202,7 +202,7 @@
 							class:back={history.chain.replaced && history.phase === 'recorded'}
 						>
 							<td>{history.row}</td>
-							<td>{ATTEMPTS[run.attempt].label}</td>
+							<td>{labelOf(run.attempt)}</td>
 							<td>{run.outcome === 'executed' ? 'Succeeded' : 'Failed'}</td>
 							<td class="gas">{run.gasUsed?.toLocaleString('en-US')}</td>
 						</tr>

@@ -16,7 +16,9 @@
 		c: 'M11 5V3L9 1H3L1 3V15L3 17H9L11 15V13',
 		d: 'M1 1H7L11 5V13L7 17H1Z',
 		e: 'M11 1H1V17H11M1 9H9',
-		f: 'M11 1H1V17M1 9H9'
+		f: 'M11 1H1V17M1 9H9',
+		/** Stands where the second digit of a byte is still to come. */
+		_: 'M2 17H10'
 	};
 </script>
 

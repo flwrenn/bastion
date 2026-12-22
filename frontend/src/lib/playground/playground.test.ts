@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ATTEMPT_IDS, ATTEMPTS, describe as describeRun, type AttemptId } from './attempts';
+import { ATTEMPT_IDS, ATTEMPTS, describe as describeRun, type KnownAttempt } from './attempts';
 import { readMessage } from './message';
 import { Playground } from './playground.svelte';
 import { validationSource, World } from './world';
 
 /** Send an attempt, taking out whichever check refuses it, until none does. */
-async function removeUntilThrough(world: World, attempt: AttemptId) {
+async function removeUntilThrough(world: World, attempt: KnownAttempt) {
 	const removed: number[] = [];
 	for (;;) {
 		const run = await world.attempt(attempt);
@@ -17,7 +17,7 @@ async function removeUntilThrough(world: World, attempt: AttemptId) {
 
 describe('what the page says matches what the contracts do', () => {
 	/** Checks to remove, in order, before the attempt gets in, and what happens then. */
-	const expected: Record<AttemptId, { stoppedBy: number[]; then: string; counter: number }> = {
+	const expected: Record<KnownAttempt, { stoppedBy: number[]; then: string; counter: number }> = {
 		addOne: { stoppedBy: [], then: 'executed', counter: 1 },
 		smuggle: { stoppedBy: [4], then: 'executed', counter: 999 },
 		wrongFunction: { stoppedBy: [6], then: 'executed', counter: 999 },
@@ -87,7 +87,11 @@ it('blames the clock only when the EntryPoint did', () => {
 	const refused = {
 		attempt: 'addOne',
 		outcome: 'refused-by-entry-point',
-		refusedAt: null
+		refusedAt: null,
+		hole: null,
+		damage: null,
+		counterBefore: 0,
+		counter: 0
 	} as const;
 	const reason = (error: string) => describeRun({ ...refused, key: 'active', error }).reason;
 	expect(reason('AA22 expired or not due')).toContain('the time had passed');
@@ -148,7 +152,7 @@ describe('clicks made before the contracts have loaded', () => {
 });
 
 describe('readMessage', () => {
-	const read = async (attempt: AttemptId) => {
+	const read = async (attempt: KnownAttempt) => {
 		const world = await World.create();
 		return readMessage(await world.attempt(attempt), world.allowedCall, world.chain.contracts);
 	};
