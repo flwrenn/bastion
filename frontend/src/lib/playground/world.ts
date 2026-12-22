@@ -133,7 +133,9 @@ export class World {
 		this.#keyStatus = 'active';
 	}
 
+	/** Does nothing when the key is already gone, as after a second click. */
 	async revokeKey(): Promise<void> {
+		if (this.#keyStatus !== 'active') return;
 		await this.#asOwner(
 			encodeFunctionData({
 				abi: SmartAccountAbi,

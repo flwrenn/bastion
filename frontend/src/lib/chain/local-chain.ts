@@ -244,8 +244,6 @@ export class LocalChain {
 		for (const line of lines) {
 			const body = bodies.get(line);
 			if (!body) throw new Error(`SmartAccount.sol:${line} is not a session-key check`);
-			// Zero the rest too: leftover operands would shift the EVM's search for jump targets.
-			patched.fill(0, body.start, body.end);
 			patched.set([PUSH2, body.end >> 8, body.end & 0xff, JUMP], body.start);
 		}
 		await this.#exclusive(() =>

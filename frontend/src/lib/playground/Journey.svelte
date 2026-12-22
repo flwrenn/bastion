@@ -29,7 +29,7 @@
 	 */
 	const shown = $derived([run.attempt, run.key, run.refusedAt, run.blockNumber].join());
 	let walk = $state.raw<{ of: string; stop: number } | null>(null);
-	const position = $derived(walk?.of === shown ? walk.stop : openingStop(run, playground.removed));
+	const position = $derived(walk?.of === shown ? walk.stop : openingStop(run));
 
 	/** While the checks are replayed, the panel keeps its place and follows along. */
 	const readAt = $derived(travelling ? route.end : position);
@@ -46,10 +46,10 @@
 
 	function onkeydown(event: KeyboardEvent) {
 		const moves: Record<string, number> = {
-			ArrowRight: position + 1,
-			ArrowDown: position + 1,
-			ArrowLeft: position - 1,
-			ArrowUp: position - 1,
+			ArrowRight: readAt + 1,
+			ArrowDown: readAt + 1,
+			ArrowLeft: readAt - 1,
+			ArrowUp: readAt - 1,
 			Home: 0,
 			End: STOPS.length
 		};
@@ -181,13 +181,13 @@
 					{/if}
 				</div>
 				<div class="steps">
-					<button type="button" disabled={position === 0} onclick={() => go(position - 1)}>
+					<button type="button" disabled={readAt === 0} onclick={() => go(readAt - 1)}>
 						Back
 					</button>
 					<button
 						type="button"
-						disabled={!travelling && position === route.last}
-						onclick={() => go(position + 1)}
+						disabled={!travelling && readAt === route.last}
+						onclick={() => go(readAt + 1)}
 					>
 						Next
 					</button>

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ATTEMPT_IDS, ATTEMPTS, describe as describeRun, type AttemptId } from './attempts';
 import { CHECKS } from './checks';
 import { readMessage } from './message';
+import { Playground } from './playground.svelte';
 import { validationSource, World, type Run } from './world';
 
 /** Send an attempt, taking out whichever check refuses it, until none does. */
@@ -100,6 +101,45 @@ it('blames the clock only when the EntryPoint did', () => {
 	expect(reason('AA25 invalid account nonce')).not.toContain('time');
 });
 
+describe('clicks made before the contracts have loaded', () => {
+	async function open() {
+		const world = await World.create();
+		const playground = new Playground({
+			run: await world.attempt('addOne'),
+			allowedCall: world.allowedCall,
+			contracts: world.chain.contracts,
+			checks: world.chain.checks,
+			source: validationSource()
+		});
+		return { playground, loading: playground.start() };
+	}
+
+	it('revokes once when revoked twice', async () => {
+		const { playground, loading } = await open();
+		const clicks = [playground.revokeKey(), playground.revokeKey()];
+		expect(playground.waiting).toBe(true);
+		await Promise.all([loading, ...clicks]);
+		expect(playground).toMatchObject({ keyStatus: 'revoked', status: 'ready', waiting: false });
+		expect(playground.run.outcome).toBe('refused-by-account');
+		playground.destroy();
+	});
+
+	it('runs an owner action whole, so the last click is the one shown', async () => {
+		const { playground, loading } = await open();
+		await Promise.all([loading, playground.revokeKey(), playground.try('smuggle')]);
+		expect(playground.run).toMatchObject({ attempt: 'smuggle', key: 'revoked' });
+		playground.destroy();
+	});
+
+	it('removes one check for two clicks', async () => {
+		const { playground, loading } = await open();
+		await Promise.all([loading, playground.try('batch')]);
+		await Promise.all([playground.removeBlockingCheck(), playground.removeBlockingCheck()]);
+		expect(playground.removed).toEqual([1]);
+		playground.destroy();
+	});
+});
+
 describe('readMessage', () => {
 	const read = async (attempt: AttemptId) => {
 		const world = await World.create();
@@ -129,7 +169,7 @@ describe('readMessage', () => {
 		['wrongFunction', 'Set to 999'],
 		['sendEther', '1 wei'],
 		['wrongContract', 'Token faucet'],
-		['emptyCall', 'Never read'],
+		['emptyCall', 'Add one, left out'],
 		['dirtyAddress', 'Counter, plus a stray byte']
 	] as const)('%s says “%s”', async (attempt, reading) => {
 		const { head, tail } = await read(attempt);

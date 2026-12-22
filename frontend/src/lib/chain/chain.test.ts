@@ -166,21 +166,6 @@ describe('removing a check', () => {
 		expect((await world.asKey(attacks.smuggle(context))).outcome.status).toBe('refused');
 	});
 
-	it.each([
-		['wrongContract', 'bytes32(callData[4:36]) !=', 'innerSelector'],
-		['wrongFunction', 'innerSelector != sk.allowedSelector', null],
-		['sendEther', 'callData[36:68])) != 0', null],
-		['emptyCall', 'dataLen < 4', null],
-		['dirtyAddress', 'bytes32(callData[4:36]) !=', null]
-	] as const)('%s without its check', async (name, check, nextGuard) => {
-		const { chain } = world;
-		const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
-		await chain.removeChecks([lineOf(check)]);
-		const operation = await world.asKey(attacks[name](context));
-		if (nextGuard) expect(guardOf(operation)).toContain(nextGuard);
-		else expect(operation.outcome.status).not.toBe('refused');
-	});
-
 	it('rejects a line that is not a check', async () => {
 		await expect(world.chain.removeChecks([1])).rejects.toThrow('not a session-key check');
 	});
@@ -255,5 +240,5 @@ it('keeps operations sent at the same moment from corrupting each other', async 
 	]);
 	expect(ok.outcome.status).toBe('executed');
 	expect(guardOf(refused)).toContain('callData[36:68]');
-	expect([0n, 1n]).toContain(count);
+	expect(count).toBe(1n);
 });

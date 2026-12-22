@@ -3,7 +3,7 @@
  * passes, where it ends, and what each stop has in front of it.
  */
 
-import { describe, type KeyStatus } from './attempts';
+import { ATTEMPTS, describe, type KeyStatus } from './attempts';
 import { CHECKS, type CheckIndex } from './checks';
 import type { Message } from './message';
 import { CONFIRMATIONS } from './reorg';
@@ -73,14 +73,11 @@ export function routeOf({ outcome, refusedAt }: Pick<Run, 'outcome' | 'refusedAt
  * The stop to show first: where the run was stopped, the hole an attack came through, or
  * the start.
  */
-export function openingStop(
-	run: Pick<Run, 'attempt' | 'outcome' | 'refusedAt'>,
-	removed: number[]
-) {
+export function openingStop(run: Pick<Run, 'attempt' | 'outcome' | 'refusedAt' | 'key'>) {
 	const { end, ending } = routeOf(run);
 	if (ending !== 'recorded') return end;
-	const hole = removed.at(-1);
-	return run.attempt === 'addOne' || hole === undefined ? 0 : FIRST_CHECK + hole;
+	if (run.attempt === 'addOne' && run.key === 'active') return 0;
+	return FIRST_CHECK + ATTEMPTS[run.attempt].check;
 }
 
 /** The route while the checks are replayed one at a time. */
@@ -165,7 +162,7 @@ export function readStop(
 		case 'received':
 			return {
 				title: 'The EntryPoint takes it in',
-				text: 'Every account of this kind (ERC-4337) shares this one contract. It cannot tell whether the request is allowed, so it asks your account.',
+				text: 'Many smart accounts share this one contract (ERC-4337). It cannot tell whether the request is allowed, so it asks your account.',
 				facts: [
 					{ label: 'Reads', value: 'Which account it is for' },
 					{ label: 'Passes on', value: `All ${message.bytes.length} bytes, unjudged` }

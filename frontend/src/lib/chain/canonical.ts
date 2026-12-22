@@ -2,7 +2,7 @@
  * Runtime bytecode of the canonical EntryPoint v0.7 and the SenderCreator it calls,
  * read with eth_getCode from Sepolia. The in-browser chain installs both at their
  * real addresses, so an operation meets the same EntryPoint code as on Sepolia.
- * canonical.test.ts pins the hashes.
+ * chain.test.ts pins the hashes.
  */
 
 export const entryPointCode =

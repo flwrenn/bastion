@@ -66,7 +66,7 @@
 			{#if !message.tail.length}
 				<p class="stops">
 					{playground.run.checksRun > 2
-						? `That check is gone, so the account goes on to read the other ${unread} bytes as if this were one call.`
+						? 'That check is gone, so the account reads on as if this were one call.'
 						: `The account stops here. The other ${unread} bytes are never read.`}
 				</p>
 			{/if}

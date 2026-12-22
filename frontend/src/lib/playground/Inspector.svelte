@@ -36,6 +36,14 @@
 	});
 	const tone = $derived(selected || step !== null ? 'reading' : verdict.state);
 
+	let heading: HTMLHeadingElement;
+
+	/** These buttons disappear when pressed, which would drop keyboard focus to the page. */
+	function press(action: () => void) {
+		action();
+		heading.focus({ preventScroll: true });
+	}
+
 	function attempt(id: AttemptId) {
 		playground.try(id);
 	}
@@ -89,17 +97,19 @@
 	</div>
 
 	<section class="outcome" aria-label="What the account decided">
+		<!-- One heading throughout, so it can take the focus of a button that goes away. -->
+		<h2 class={step === null ? verdict.state : 'reading'} tabindex="-1" bind:this={heading}>
+			{step === null ? verdict.title : CHECKS[step].name}
+		</h2>
 		{#if step !== null}
-			<h2 class="reading">{CHECKS[step].name}</h2>
 			<p class="reason">{CHECKS[step].question}</p>
 			<div class="detail">
 				<span>Line {playground.checks[step]}</span>
-				<button type="button" class="quiet" onclick={() => playground.skip()}
+				<button type="button" class="quiet" onclick={() => press(() => playground.skip())}
 					>Skip to the result</button
 				>
 			</div>
 		{:else}
-			<h2 class={verdict.state}>{verdict.title}</h2>
 			<p class="reason">{verdict.reason}</p>
 			<div class="detail">
 				<span>
@@ -109,7 +119,9 @@
 					)} ms.
 				</span>
 				{#if !prefersReducedMotion.current}
-					<button type="button" class="quiet" onclick={() => playground.replay()}>Replay</button>
+					<button type="button" class="quiet" onclick={() => press(() => playground.replay())}
+						>Replay</button
+					>
 				{/if}
 			</div>
 			{#if run.error}
@@ -118,7 +130,11 @@
 				</p>
 			{/if}
 			{#if run.refusedAt !== null}
-				<button type="button" class="remove" onclick={() => playground.removeBlockingCheck()}>
+				<button
+					type="button"
+					class="remove"
+					onclick={() => press(() => playground.removeBlockingCheck())}
+				>
 					Remove this check and try again
 				</button>
 			{/if}
@@ -128,7 +144,14 @@
 				{playground.removed.length === 1
 					? `The check on line ${removedLines[0]} is`
 					: `${playground.removed.length} checks are`} out of the contract.
-				<button type="button" onclick={() => playground.restoreChecks()}>Put back</button>
+				<button type="button" onclick={() => press(() => playground.restoreChecks())}
+					>Put back</button
+				>
+			</p>
+		{/if}
+		{#if playground.waiting}
+			<p class="weakened" role="status">
+				The contracts are still loading. Your click runs as soon as they are here.
 			</p>
 		{/if}
 		{#if playground.status === 'failed'}
@@ -363,8 +386,14 @@
 		background: #8a2718;
 	}
 
+	h2:focus-visible {
+		outline-offset: 4px;
+		border-radius: 4px;
+	}
+
 	.weakened {
 		display: flex;
+		min-height: 44px;
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;

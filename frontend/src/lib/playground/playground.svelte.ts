@@ -31,6 +31,8 @@ export class Playground {
 	sent = $state(0);
 	/** False while the page still shows the run recorded when it was built. */
 	live = $state(false);
+	/** True when a click is waiting for the contracts to load. */
+	waiting = $state(false);
 	/** Index of the check being replayed, or null once the result is shown. */
 	step = $state<number | null>(null);
 	/** The account's counter as of the last result shown, so a replay never gives the ending away. */
@@ -68,18 +70,12 @@ export class Playground {
 	async start(): Promise<void> {
 		await this.#act(async (world) => {
 			this.run = await world.attempt('addOne');
-			this.live = true;
 			this.skip();
 		});
 	}
 
-	async try(attempt: AttemptId): Promise<void> {
-		await this.#act(async (world) => {
-			this.run = await world.attempt(attempt);
-			this.live = true;
-			this.sent += 1;
-			this.replay();
-		});
+	try(attempt: AttemptId): Promise<void> {
+		return this.#visit((world) => this.#send(world, attempt));
 	}
 
 	replay(): void {
@@ -101,16 +97,21 @@ export class Playground {
 	}
 
 	/** Take the check that stopped this run out of the contract, and run it again. */
-	async removeBlockingCheck(): Promise<void> {
-		const { refusedAt, attempt } = this.run;
-		if (refusedAt === null) return;
-		await this.#setRemoved([...this.removed, refusedAt]);
-		await this.try(attempt);
+	removeBlockingCheck(): Promise<void> {
+		const { run } = this;
+		return this.#visit(async (world) => {
+			// A second click must not remove the next check too.
+			if (run !== this.run || run.refusedAt === null) return;
+			await this.#setRemoved(world, [...this.removed, run.refusedAt]);
+			await this.#send(world, run.attempt);
+		});
 	}
 
-	async restoreChecks(): Promise<void> {
-		await this.#setRemoved([]);
-		await this.try(this.run.attempt);
+	restoreChecks(): Promise<void> {
+		return this.#visit(async (world) => {
+			await this.#setRemoved(world, []);
+			await this.#send(world, this.run.attempt);
+		});
 	}
 
 	revokeKey = () => this.#asOwner((world) => world.revokeKey());
@@ -125,36 +126,58 @@ export class Playground {
 	}
 
 	/** Owner actions are followed by the allowed call, which shows what they changed. */
-	async #asOwner(action: (world: World) => Promise<void>): Promise<void> {
-		await this.#act(action);
-		if (this.status === 'ready') await this.try('addOne');
-	}
-
-	async #setRemoved(removed: number[]): Promise<void> {
-		await this.#act(async (world) => {
-			await world.chain.removeChecks(removed.map((index) => this.checks[index]));
-			this.removed = removed;
+	#asOwner(action: (world: World) => Promise<void>): Promise<void> {
+		return this.#visit(async (world) => {
+			await action(world);
+			await this.#send(world, 'addOne');
 		});
 	}
 
-	/** Actions run one after another, so a click made while the contracts load still counts. */
+	async #send(world: World, attempt: AttemptId): Promise<void> {
+		this.run = await world.attempt(attempt);
+		this.sent += 1;
+		this.replay();
+	}
+
+	async #setRemoved(world: World, removed: number[]): Promise<void> {
+		await world.chain.removeChecks(removed.map((index) => this.checks[index]));
+		this.removed = removed;
+	}
+
+	/** Something the visitor did, as opposed to the page loading. */
+	#visit(action: (world: World) => Promise<void>): Promise<void> {
+		this.waiting = !this.live;
+		return this.#act(action);
+	}
+
+	/**
+	 * Actions run one after another, each as a whole, so a click made while the contracts
+	 * load still counts and never lands in the middle of another.
+	 */
 	#act(action: (world: World) => Promise<void>): Promise<void> {
 		this.#queue = this.#queue.then(async () => {
 			this.status = 'busy';
 			try {
-				this.#world ??= import('./world').then(({ World }) => World.create());
-				const world = await this.#world;
+				const world = await this.#load();
 				await action(world);
+				this.live = true;
 				this.keyStatus = world.keyStatus;
 				this.keyTimeLeft = world.keyTimeLeft;
 				this.status = 'ready';
 			} catch (error) {
 				console.error('The in-browser chain failed', error);
-				this.#world = null;
-				this.removed = [];
 				this.status = 'failed';
+			} finally {
+				this.waiting = false;
 			}
 		});
 		return this.#queue;
+	}
+
+	#load(): Promise<World> {
+		this.#world ??= import('./world').then(({ World }) => World.create());
+		// Only a chain that never started is thrown away. A failed action leaves it as it was.
+		this.#world.catch(() => (this.#world = null));
+		return this.#world;
 	}
 }
