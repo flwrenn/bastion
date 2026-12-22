@@ -3,7 +3,7 @@
  * passes, where it ends, and what each stop has in front of it.
  */
 
-import { ATTEMPTS, describe, type KeyStatus } from './attempts';
+import { ATTEMPTS, describe, isOnRecord, type KeyStatus } from './attempts';
 import { CHECKS, type CheckIndex } from './checks';
 import type { Message } from './message';
 import { CONFIRMATIONS } from './reorg';
@@ -142,7 +142,7 @@ export function readStop(
 ): Reading {
 	const signer = run.attempt === 'stranger' ? 'A key the owner never registered' : SIGNER[run.key];
 	/** The account keeps nothing about such a key: no contract, no function, no expiry. */
-	const unknownKey = run.attempt === 'stranger' || run.key === 'revoked' || run.key === 'replaced';
+	const unknownKey = !isOnRecord(run);
 	const succeeded = run.outcome === 'executed';
 	const gas =
 		run.gasUsed === null ? [] : [{ label: 'Gas used', value: run.gasUsed.toLocaleString('en-US') }];
@@ -194,11 +194,8 @@ export function readStop(
 			const about =
 				check === 0
 					? 'A signature gives away which key made it. The account looks that key up in its own list.'
-					: !field
-						? 'This message is not one ordinary call, so the bytes in this position mean something else.'
-						: nothingOnRecord
-							? 'The account compares this with what its owner allowed the key to do. It has no entry for this key, so there is nothing to compare with.'
-							: field.note;
+					: (field?.note ??
+						'This message is not one ordinary call, so the bytes in this position mean something else.');
 			return {
 				title: CHECKS[check].question,
 				text: refused ? describe(run).reason : about,

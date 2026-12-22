@@ -4,6 +4,7 @@
  */
 
 import { toFunctionSelector, type Address, type Hex } from 'viem';
+import { isOnRecord, type Result } from './attempts';
 import type { CheckIndex } from './checks';
 
 /** Byte positions, end exclusive. */
@@ -55,12 +56,16 @@ const INCREMENT = toFunctionSelector('increment()');
 const SET_NUMBER = toFunctionSelector('setNumber(uint256)');
 const CLAIM = toFunctionSelector('claim()');
 
+const NO_ENTRY =
+	'The account compares this with what its owner allowed the key to do. It has no entry for this key, so there is nothing to compare with.';
+
 export function readMessage(
-	callData: Hex,
+	run: Pick<Result, 'attempt' | 'key'> & { callData: Hex },
 	allowed: Hex,
 	contracts: { counter: Address; faucetToken: Address }
 ): Message {
-	const bytes = split(callData);
+	const known = isOnRecord(run);
+	const bytes = split(run.callData);
 	const reference = split(allowed);
 	const changed = bytes.map((byte, i) => byte !== reference[i]);
 	const common = {
@@ -119,9 +124,11 @@ export function readMessage(
 			label: 'Target',
 			span: TARGET,
 			reading: padded ? `${target}, plus a stray byte` : target,
-			note: padded
-				? 'The address is right, but a byte that must be zero is not.'
-				: `The app chose the ${target.toLowerCase()}. The owner allowed only the counter.`,
+			note: !known
+				? NO_ENTRY
+				: padded
+					? 'The address is right, but a byte that must be zero is not.'
+					: `The app chose the ${target.toLowerCase()}. The owner allowed only the counter.`,
 			check: 2,
 			shown: [TARGET[0], null, ADDRESS_START, null, TARGET[1] - 2, TARGET[1] - 1]
 		},
@@ -159,11 +166,13 @@ export function readMessage(
 			label: 'Inner function',
 			span: ACTION,
 			reading: moved ? `${action} (decoy)` : length ? action : `${action}, left out`,
-			note: moved
-				? 'A check that looks at a fixed position sees the allowed function here. Solidity would run a different one.'
-				: length
-					? 'What the contract is asked to do. The owner allowed only “Add one”.'
-					: 'These bytes say “Add one”, but the declared length leaves them out of the call.',
+			note: !known
+				? NO_ENTRY
+				: moved
+					? 'A check that looks at a fixed position sees the allowed function here. Solidity would run a different one.'
+					: length
+						? 'What the contract is asked to do. The owner allowed only “Add one”.'
+						: 'These bytes say “Add one”, but the declared length leaves them out of the call.',
 			check: 6,
 			shown: range(ACTION)
 		}

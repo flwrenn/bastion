@@ -44,7 +44,7 @@ export class Playground {
 	/** `idle` until the contracts are loaded into the page. */
 	status = $state<'idle' | 'ready' | 'busy' | 'failed'>('idle');
 
-	message = $derived.by(() => readMessage(this.run.callData, this.allowedCall, this.contracts));
+	message = $derived.by(() => readMessage(this.run, this.allowedCall, this.contracts));
 	verdict = $derived(describe(this.run));
 
 	#world: Promise<World> | null = null;
@@ -67,11 +67,8 @@ export class Playground {
 	}
 
 	/** Load the contracts and repeat the first run live, so the page's state is its own. */
-	async start(): Promise<void> {
-		await this.#act(async (world) => {
-			this.run = await world.attempt('addOne');
-			this.skip();
-		});
+	start(): Promise<void> {
+		return this.#act(async () => {});
 	}
 
 	try(attempt: AttemptId): Promise<void> {
@@ -175,7 +172,12 @@ export class Playground {
 	}
 
 	#load(): Promise<World> {
-		this.#world ??= import('./world').then(({ World }) => World.create());
+		this.#world ??= import('./world').then(async ({ World }) => {
+			const world = await World.create();
+			this.run = await world.attempt('addOne');
+			this.skip();
+			return world;
+		});
 		// Only a chain that never started is thrown away. A failed action leaves it as it was.
 		this.#world.catch(() => (this.#world = null));
 		return this.#world;

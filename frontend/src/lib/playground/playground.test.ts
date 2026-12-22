@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ATTEMPT_IDS, ATTEMPTS, describe as describeRun, type AttemptId } from './attempts';
 import { readMessage } from './message';
 import { Playground } from './playground.svelte';
-import { validationSource, World, type Run } from './world';
+import { validationSource, World } from './world';
 
 /** Send an attempt, taking out whichever check refuses it, until none does. */
 async function removeUntilThrough(world: World, attempt: AttemptId) {
@@ -96,7 +96,7 @@ it('blames the clock only when the EntryPoint did', () => {
 });
 
 describe('clicks made before the contracts have loaded', () => {
-	async function open() {
+	async function open(beforeLoading = () => {}) {
 		const world = await World.create();
 		const playground = new Playground({
 			run: await world.attempt('addOne'),
@@ -105,6 +105,7 @@ describe('clicks made before the contracts have loaded', () => {
 			checks: world.chain.checks,
 			source: validationSource()
 		});
+		beforeLoading();
 		return { playground, loading: playground.start() };
 	}
 
@@ -125,6 +126,18 @@ describe('clicks made before the contracts have loaded', () => {
 		playground.destroy();
 	});
 
+	it('keeps the counter on show when the contracts load only at the second try', async () => {
+		vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+		const { playground, loading } = await open(() =>
+			vi.spyOn(World, 'create').mockRejectedValueOnce(new Error('offline'))
+		);
+		await loading;
+		expect(playground).toMatchObject({ status: 'failed', counter: 1 });
+		await playground.try('smuggle');
+		expect(playground.run).toMatchObject({ outcome: 'refused-by-account', counter: 1 });
+		playground.destroy();
+	});
+
 	it('removes one check for two clicks', async () => {
 		const { playground, loading } = await open();
 		await Promise.all([loading, playground.try('batch')]);
@@ -137,8 +150,7 @@ describe('clicks made before the contracts have loaded', () => {
 describe('readMessage', () => {
 	const read = async (attempt: AttemptId) => {
 		const world = await World.create();
-		const { callData }: Run = await world.attempt(attempt);
-		return readMessage(callData, world.allowedCall, world.chain.contracts);
+		return readMessage(await world.attempt(attempt), world.allowedCall, world.chain.contracts);
 	};
 	const readings = (fields: { reading: string }[]) => fields.map((field) => field.reading);
 
