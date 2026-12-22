@@ -40,6 +40,8 @@
 
 	type SessionKeyInfo = {
 		address: `0x${string}`;
+		/** The account that registered it. The form may since have been edited. */
+		smartAccount: `0x${string}`;
 		allowedTarget: `0x${string}`;
 		/** Name of the demo contract at `allowedTarget`, if it is one. */
 		targetName: string;
@@ -100,7 +102,8 @@
 	// ── Load session key from contract ──────────────────────────────────
 
 	async function loadKey() {
-		if (!isAddress(accountAddress)) {
+		const smartAccount = accountAddress;
+		if (!isAddress(smartAccount)) {
 			loadError = 'Enter a valid SmartAccount address';
 			return;
 		}
@@ -123,13 +126,13 @@
 
 			const [skData, owner] = await Promise.all([
 				publicClient.readContract({
-					address: accountAddress as `0x${string}`,
+					address: smartAccount,
 					abi: SmartAccountAbi,
 					functionName: 'sessionKeys',
 					args: [account.address]
 				}),
 				publicClient.readContract({
-					address: accountAddress as `0x${string}`,
+					address: smartAccount,
 					abi: SmartAccountAbi,
 					functionName: 'owner'
 				})
@@ -146,6 +149,7 @@
 			loadedAccount = account;
 			keyInfo = {
 				address: account.address,
+				smartAccount,
 				allowedTarget,
 				targetName: nameOf(allowedTarget),
 				allowedSelector,
@@ -171,16 +175,11 @@
 		lastTxHash = null;
 
 		try {
-			const result = await sendSessionKeyUserOp(
-				loadedAccount,
-				ownerAddress,
-				accountAddress as `0x${string}`,
-				{
-					to: keyInfo.allowedTarget,
-					value: 0n,
-					data: keyInfo.allowedSelector as Hex
-				}
-			);
+			const result = await sendSessionKeyUserOp(loadedAccount, ownerAddress, keyInfo.smartAccount, {
+				to: keyInfo.allowedTarget,
+				value: 0n,
+				data: keyInfo.allowedSelector as Hex
+			});
 
 			lastUserOpHash = result.userOpHash;
 			lastTxHash = result.txHash;
