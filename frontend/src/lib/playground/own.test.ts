@@ -180,6 +180,7 @@ describe('reading unusual bytes', () => {
 		['length', 100, pad('0xff', { dir: 'right' }), 'More than there is'],
 		['value', 36, pad('0xff', { dir: 'right' }), 'More ETH than exists'],
 		['value', 36, pad('0x0de0b6b3a7640000'), '1 ETH'],
+		['value', 36, pad('0x0de0b6b3a7640001'), 'About 1 ETH'],
 		['target', 16, '0x11', 'Unknown'],
 		['target', 4, '0xffff', 'Counter, plus stray bytes'],
 		['action', 132, toFunctionSelector('setNumber(uint256)'), 'Set, but to no number'],
@@ -208,11 +209,11 @@ describe('writing a message', () => {
 			source: validationSource()
 		});
 		await Promise.all([playground.start(), address && playground.open(address)]);
-		return { world, playground };
+		return playground;
 	}
 
 	it('sends what was written, and sends it again when its check is taken out', async () => {
-		const { playground } = await open();
+		const playground = await open();
 		playground.edit();
 		playground.write(0, '0xf2');
 		expect(playground.draftMessage?.head[0].reading).toBe('Unknown');
@@ -230,25 +231,39 @@ describe('writing a message', () => {
 
 	it('repeats an attack from its link, missing checks included', async () => {
 		const first = await open();
-		await first.playground.try('smuggle');
-		await first.playground.removeBlockingCheck();
-		const link = first.playground.link!;
+		await first.try('smuggle');
+		await first.removeBlockingCheck();
+		const link = first.link!;
 
 		const second = await open(link);
-		expect(second.playground).toMatchObject({
+		expect(second).toMatchObject({
 			removed: [4],
 			run: { attempt: 'smuggle', outcome: 'executed', counter: 999 }
 		});
-		expect(second.playground.link).toBe(link);
+		expect(second.link).toBe(link);
 
 		// A link cannot say that the key was revoked, so it would show something else.
-		await second.playground.revokeKey();
-		expect(second.playground.link).toBeNull();
-		for (const { playground } of [first, second]) playground.destroy();
+		await second.revokeKey();
+		expect(second.link).toBeNull();
+		for (const playground of [first, second]) playground.destroy();
+	});
+
+	it('keeps what was written when the owner acts, and judges it by the new state', async () => {
+		const playground = await open();
+		await playground.try('smuggle');
+		playground.edit();
+		playground.write(230, '0x02');
+		const draft = playground.draft;
+		await playground.revokeKey();
+		expect(draft?.from).toBe('smuggle');
+		expect(playground).toMatchObject({ draft, keyStatus: 'revoked', step: null });
+		await playground.sendDraft();
+		expect(playground.run).toMatchObject({ attempt: 'custom', key: 'revoked', refusedAt: 0 });
+		playground.destroy();
 	});
 
 	it('says so when a link is damaged, and carries on as usual', async () => {
-		const { playground } = await open('#try=abc');
+		const playground = await open('#try=abc');
 		expect(playground).toMatchObject({
 			badLink: true,
 			status: 'ready',

@@ -218,7 +218,7 @@ export function readMessage(
 			span: VALUE,
 			reading: showEther(value),
 			note: value
-				? `${value === 1n ? 'One wei is the smallest amount of ETH' : 'The app attaches ETH to the call'}. The contract’s check wants zero.`
+				? `${value === 1n ? 'One wei is the smallest amount of ETH' : `The app attaches ${formatEther(value)} ETH`}. The contract’s check wants zero.`
 				: 'Zero, so the app sends no money.',
 			check: 3,
 			shown: last(VALUE),
@@ -308,8 +308,10 @@ export function readMessage(
 function showEther(wei: bigint): string {
 	if (wei === 0n) return 'No ETH';
 	if (wei < 1_000_000n) return `${wei} wei`;
-	const ether = Number(formatEther(wei));
-	return ether > 1e9 ? 'More ETH than exists' : `${Number(ether.toPrecision(3))} ETH`;
+	const exact = formatEther(wei);
+	if (exact.length <= 6) return `${exact} ETH`;
+	const ether = Number(exact);
+	return ether > 1e9 ? 'More ETH than exists' : `About ${Number(ether.toPrecision(3))} ETH`;
 }
 
 export function split(hex: Hex): string[] {

@@ -103,6 +103,8 @@
 		margin: auto;
 		overflow: auto;
 		overscroll-behavior: contain;
+		/* The title stays on top, so a byte reached with the keyboard stops below it. */
+		scroll-padding-top: 110px;
 		border-radius: 16px;
 		color: var(--color-ink);
 		background: white;
