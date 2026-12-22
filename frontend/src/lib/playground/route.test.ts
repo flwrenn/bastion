@@ -103,6 +103,7 @@ describe('the route of an operation', () => {
 	it('claims no limits for a key the account has nothing on record for', async () => {
 		const { read } = await send('stranger', withoutChecks(0, 2, 6));
 		expect(read('Right contract').facts.Wants).toBe('Nothing is on record for this key');
+		expect(read('Right contract').text).toContain('no entry for this key');
 		expect(read('Still in time').facts.Finds).toBe('No limit, as none is on record');
 	});
 });

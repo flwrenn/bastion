@@ -32,7 +32,7 @@ export class InstalledWallets {
 			this.#announced = [...others, wallet].sort((a, b) => a.name.localeCompare(b.name));
 		};
 		const ask = () => {
-			this.#injected = page.ethereum ?? null;
+			this.#injected = isProvider(page.ethereum) ? page.ethereum : null;
 			page.dispatchEvent(new Event('eip6963:requestProvider'));
 		};
 
@@ -53,10 +53,10 @@ export class InstalledWallets {
 function readAnnouncement(detail: unknown): InstalledWallet | null {
 	const { info, provider } = (detail ?? {}) as {
 		info?: Record<string, unknown>;
-		provider?: EIP1193Provider;
+		provider?: Partial<EIP1193Provider>;
 	};
 	if (typeof info?.uuid !== 'string' || typeof info.name !== 'string' || !info.name) return null;
-	if (typeof provider?.request !== 'function') return null;
+	if (!isProvider(provider)) return null;
 	const { uuid, name, icon } = info;
 	return {
 		id: uuid,
@@ -65,6 +65,13 @@ function readAnnouncement(detail: unknown): InstalledWallet | null {
 		icon: typeof icon === 'string' && icon.startsWith('data:image/') ? icon : null,
 		provider
 	};
+}
+
+/** A connection listens to the wallet and stops again, so it needs all three methods. */
+function isProvider(wallet: Partial<EIP1193Provider> | undefined): wallet is EIP1193Provider {
+	return [wallet?.request, wallet?.on, wallet?.removeListener].every(
+		(method) => typeof method === 'function'
+	);
 }
 
 export const installedWallets = new InstalledWallets();

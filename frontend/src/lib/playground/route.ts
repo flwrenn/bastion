@@ -194,8 +194,11 @@ export function readStop(
 			const about =
 				check === 0
 					? 'A signature gives away which key made it. The account looks that key up in its own list.'
-					: (field?.note ??
-						'This message is not one ordinary call, so the bytes in this position mean something else.');
+					: !field
+						? 'This message is not one ordinary call, so the bytes in this position mean something else.'
+						: nothingOnRecord
+							? 'The account compares this with what its owner allowed the key to do. It has no entry for this key, so there is nothing to compare with.'
+							: field.note;
 			return {
 				title: CHECKS[check].question,
 				text: refused ? describe(run).reason : about,

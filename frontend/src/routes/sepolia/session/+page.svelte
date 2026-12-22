@@ -396,7 +396,9 @@
 					{/if}
 				</SendButton>
 				<OperationResult
-					waiting={sending ? 'Signed by the session key. A Sepolia block has to include it.' : null}
+					waiting={sending
+						? 'The session key signs the request. Then a Sepolia block has to include it.'
+						: null}
 					error={sendError}
 					userOpHash={lastUserOpHash}
 					txHash={lastTxHash}
