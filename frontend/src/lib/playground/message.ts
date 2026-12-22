@@ -27,6 +27,9 @@ export type Message = {
 	bytes: string[];
 	/** True where a byte differs from the allowed call, or lies past its end. */
 	changed: boolean[];
+	/** How many bytes of the allowed call were replaced, and how many were added after it. */
+	edited: number;
+	appended: number;
 	head: Field[];
 	/** Empty when the message is not a single call, because the account stops reading. */
 	tail: Field[];
@@ -60,6 +63,12 @@ export function readMessage(
 	const bytes = split(callData);
 	const reference = split(allowed);
 	const changed = bytes.map((byte, i) => byte !== reference[i]);
+	const common = {
+		bytes,
+		changed,
+		edited: changed.slice(0, reference.length).filter(Boolean).length,
+		appended: Math.max(0, bytes.length - reference.length)
+	};
 	const hex = ([start, end]: Span): Hex => `0x${bytes.slice(start, end).join('')}`;
 	const number = (span: Span) => Number(BigInt(hex(span)));
 
@@ -75,7 +84,7 @@ export function readMessage(
 		check: 1,
 		shown: range(FUNCTION)
 	};
-	if (!single) return { bytes, changed, head: [outerField], tail: [], detour: [] };
+	if (!single) return { ...common, head: [outerField], tail: [], detour: [] };
 
 	const describeAction = (span: Span): string => {
 		switch (hex(span)) {
@@ -159,13 +168,12 @@ export function readMessage(
 			shown: range(ACTION)
 		}
 	];
-	if (!moved) return { bytes, changed, head, tail, detour: [] };
+	if (!moved) return { ...common, head, tail, detour: [] };
 
 	const realLength: Span = [start, start + 32];
 	const realAction: Span = [start + 32, start + 36];
 	return {
-		bytes,
-		changed,
+		...common,
 		head,
 		tail,
 		detour: [
