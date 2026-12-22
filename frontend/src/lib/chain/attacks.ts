@@ -32,15 +32,12 @@ const execute = (target: Address, value: bigint, data: Hex) =>
 /** The one call the session key is allowed to make. */
 export const allowedCall = ({ counter }: Contracts): Hex => execute(counter, 0n, INCREMENT);
 
-type Context = {
-	contracts: Contracts;
-	/** Address of a second key the thief controls. */
-	accomplice: Address;
-};
+/** Address of a second key the thief controls. */
+export const ACCOMPLICE: Address = '0x00000000000000000000000000000000000000AC';
 
 export const attacks = {
 	/** Call a contract the key was not given. */
-	wrongContract: ({ contracts }: Context) =>
+	wrongContract: (contracts: Contracts) =>
 		execute(
 			contracts.faucetToken,
 			0n,
@@ -48,21 +45,21 @@ export const attacks = {
 		),
 
 	/** Call another function on the right contract. */
-	wrongFunction: ({ contracts }: Context) => execute(contracts.counter, 0n, setNumber(999n)),
+	wrongFunction: (contracts: Contracts) => execute(contracts.counter, 0n, setNumber(999n)),
 
 	/** Attach the account's ether to the allowed call. */
-	sendEther: ({ contracts }: Context) => execute(contracts.counter, 1n, INCREMENT),
+	sendEther: (contracts: Contracts) => execute(contracts.counter, 1n, INCREMENT),
 
 	/** Ask the account to register a second key with other rights. */
-	registerKey: ({ contracts, accomplice }: Context) =>
+	registerKey: (contracts: Contracts) =>
 		encodeFunctionData({
 			abi: SmartAccountAbi,
 			functionName: 'registerSessionKey',
-			args: [accomplice, contracts.faucetToken, toFunctionSelector('claim()'), 0, 2 ** 40]
+			args: [ACCOMPLICE, contracts.faucetToken, toFunctionSelector('claim()'), 0, 2 ** 40]
 		}),
 
 	/** Hide the call inside a batch, which session keys may not use. */
-	batch: ({ contracts }: Context) =>
+	batch: (contracts: Contracts) =>
 		encodeFunctionData({
 			abi: SmartAccountAbi,
 			functionName: 'executeBatch',
@@ -73,7 +70,7 @@ export const attacks = {
 	 * Leave `increment()` where a naive check looks, and point the ABI offset past it
 	 * to `setNumber(999)`, which is what Solidity would decode and run.
 	 */
-	smuggle: ({ contracts }: Context) =>
+	smuggle: (contracts: Contracts) =>
 		concat([
 			EXECUTE,
 			pad(contracts.counter, { size: 32 }),
@@ -86,7 +83,7 @@ export const attacks = {
 		]),
 
 	/** Declare empty call data, then trail the allowed selector after it. */
-	emptyCall: ({ contracts }: Context) =>
+	emptyCall: (contracts: Contracts) =>
 		concat([
 			EXECUTE,
 			pad(contracts.counter, { size: 32 }),
@@ -97,7 +94,7 @@ export const attacks = {
 		]),
 
 	/** Dirty the unused bytes above the address, so a loose comparison still matches. */
-	dirtyAddress: ({ contracts }: Context) =>
+	dirtyAddress: (contracts: Contracts) =>
 		concat([
 			EXECUTE,
 			pad('0xff', { size: 12, dir: 'right' }),
@@ -107,7 +104,7 @@ export const attacks = {
 			word(4n),
 			pad(INCREMENT, { size: 32, dir: 'right' })
 		])
-} satisfies Record<string, (context: Context) => Hex>;
+} satisfies Record<string, (contracts: Contracts) => Hex>;
 
 export type AttackName = keyof typeof attacks;
 

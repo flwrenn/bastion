@@ -16,9 +16,13 @@
 
 	onMount(() => {
 		playground.start();
+		playground.open(location.hash);
 		return () => playground.destroy();
 	});
 </script>
+
+<!-- A link pasted into this tab changes the address without loading the page again. -->
+<svelte:window onhashchange={() => playground.open(location.hash)} />
 
 <svelte:head>
 	<title>{title}</title>
