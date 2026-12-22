@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
+	import { installedWallets } from '$lib/installedWallets.svelte';
 	import { wallet } from '$lib/wallet.svelte';
 	import { account } from '$lib/account.svelte';
 	import { etherscanAddress, truncateHex } from '$lib/explorer';
@@ -13,6 +14,7 @@
 	import SendButton from '$lib/components/SendButton.svelte';
 	import SessionKeyManager from '$lib/components/SessionKeyManager.svelte';
 	import Status from '$lib/components/Status.svelte';
+	import WalletIcon from '$lib/components/WalletIcon.svelte';
 	import { primary, secondary, surface } from '$lib/components/controls';
 	import Intro from './Intro.svelte';
 	import MissingSetup from './MissingSetup.svelte';
@@ -35,13 +37,7 @@
 
 	// ── Wallet detection ────────────────────────────────────────────────
 
-	let hasWallet = $state(Boolean(window.ethereum));
-	const detectWallet = () => (hasWallet = Boolean(window.ethereum));
-	onMount(() => {
-		// Some wallets inject themselves after the page has loaded.
-		window.addEventListener('ethereum#initialized', detectWallet);
-		return () => window.removeEventListener('ethereum#initialized', detectWallet);
-	});
+	onMount(() => installedWallets.watch());
 
 	// ── Account state ───────────────────────────────────────────────────
 
@@ -78,7 +74,6 @@
 	const step = $derived(account.deployed ? 2 : wallet.connected && wallet.correctChain ? 1 : 0);
 </script>
 
-<svelte:window onfocus={detectWallet} />
 <svelte:head><title>Account on Sepolia | Bastion</title></svelte:head>
 
 {#snippet hex(address: string)}
@@ -115,6 +110,15 @@
 				<div class="min-w-0">
 					<h2 class="text-[21px] leading-tight">Wallet</h2>
 					<dl class="mt-3 flex flex-wrap gap-x-8 gap-y-3">
+						{#if wallet.selected}
+							<div>
+								<dt class="text-sm text-mute">Extension</dt>
+								<dd class="flex items-center gap-2">
+									<WalletIcon wallet={wallet.selected} class="size-5" />
+									{wallet.selected.name}
+								</dd>
+							</div>
+						{/if}
 						<div>
 							<dt class="text-sm text-mute">Address</dt>
 							<dd class="font-mono text-[15px]">{@render hex(wallet.address!)}</dd>
@@ -139,11 +143,11 @@
 
 		{#if !wallet.connected}
 			<section class="flex h-full flex-col justify-center p-5 sm:p-8 lg:px-14">
-				{#if hasWallet}
+				{#if installedWallets.list.length}
 					<h2 class="text-[26px] leading-tight lg:text-[34px]">Connect a wallet to start</h2>
 					<p class="mt-2 mb-5 max-w-[56ch] text-pretty text-soft">
-						Your wallet will own the smart account. It only signs messages, so it can be empty. If
-						it is on another network, it will ask you to switch to Sepolia.
+						The account you pick will own the smart account. It only signs messages, so it can be
+						empty. If your wallet is on another network, it will ask you to switch to Sepolia.
 					</p>
 					<ConnectButton />
 				{:else}

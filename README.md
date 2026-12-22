@@ -273,7 +273,7 @@ This walkthrough runs every flow on the `/sepolia` pages. Finish [Quick Start](#
 
 ### Prerequisites
 
-- A browser wallet that injects `window.ethereum`, such as MetaMask or Rabby. The account needs no funds.
+- A browser wallet extension, such as MetaMask or Rabby. The account needs no funds.
 - A Pimlico API key in `PUBLIC_PIMLICO_API_KEY`, on a plan that sponsors Sepolia UserOps.
 - The indexer, the frontend, and Postgres running locally. Quick Start covers this.
 
@@ -281,7 +281,7 @@ This walkthrough runs every flow on the `/sepolia` pages. Finish [Quick Start](#
 
 After each step's title, bold text is text shown in the UI, without any trailing colon. The steps assume a wallet that has not run the demo before. Each owner-signed step opens a wallet signature request for the UserOp hash (`personal_sign`), not a transaction.
 
-1. **Connect the wallet.** Open `http://localhost:5173/sepolia` and click **Connect Wallet**. If the wallet is on another network, the app asks it to switch to Sepolia with `wallet_switchEthereumChain`, or to add Sepolia with `wallet_addEthereumChain`. Approve the request. Under **Wallet**, **Address** shows your wallet address and **Network** shows `Sepolia`.
+1. **Connect the wallet.** Open `http://localhost:5173/sepolia` and click your wallet under **Connect a wallet to start**. The page lists every installed extension that supports [EIP-6963](https://eips.ethereum.org/EIPS/eip-6963). If none does, it offers `window.ethereum` as **Browser wallet**. If the wallet is on another network, the app asks it to switch to Sepolia with `wallet_switchEthereumChain`, or to add Sepolia with `wallet_addEthereumChain`. Approve the request. Under **Wallet**, **Extension** names the wallet, **Address** shows your wallet address, and **Network** shows `Sepolia`. To use another account in the same extension, click **Change account**. To use another extension, click **Disconnect** first.
 
 2. **Read the counterfactual address.** Under **Smart Account**, the card shows **Account Address**, which the app gets from `SmartAccountFactory.getAddress(owner, 0)`. **Status** reads **Not deployed** because `eth_getCode` returns `0x` for that address. The address is known before any code exists there. The **Interact** and **Session Keys** sections appear only after deployment. The salt is always `0`, so each wallet has one account. If this wallet has deployed it before, **Status** already reads **Deployed** and there is no **Deploy Account** button: skip to step 4.
 
