@@ -1,0 +1,131 @@
+/** What a visitor can make the app try, and how to describe what came of it. */
+
+import type { AttackName } from '$lib/chain/attacks';
+import { CHECKS, type CheckIndex } from './checks';
+
+export type AttemptId = 'addOne' | 'stranger' | AttackName;
+
+export type Attempt = {
+	label: string;
+	/** Shown when the contract refuses it at `check`. */
+	blocked: string;
+	/** The check that stops it on the untouched contract. */
+	check: CheckIndex;
+	/** Shown when a removed check lets it through. */
+	through: string;
+};
+
+export const ATTEMPTS: Record<AttemptId, Attempt> = {
+	addOne: {
+		label: 'Add one',
+		blocked: 'This key no longer works, even for the one thing it was allowed to do.',
+		check: 0,
+		through: 'The app added one to the counter. The key permits exactly that.'
+	},
+	smuggle: {
+		label: 'Hide a call',
+		blocked:
+			'“Add one” sits where a quick check would look, but the offset points past it to “Set to 999”.',
+		check: 4,
+		through: 'Every other check read the decoy. Solidity followed the offset and ran “Set to 999”.'
+	},
+	wrongFunction: {
+		label: 'Set to 999',
+		blocked: 'The key can add one. It cannot overwrite the counter.',
+		check: 6,
+		through: 'With nobody checking the function, the app overwrote the counter.'
+	},
+	sendEther: {
+		label: 'Send ETH',
+		blocked: 'The app attached one wei, the smallest amount of ETH. The key cannot send money.',
+		check: 3,
+		through:
+			'The account agreed to send the money. The counter does not accept ETH, so the call failed, but a contract that does would have been paid.'
+	},
+	wrongContract: {
+		label: 'Call another contract',
+		blocked: 'The app asked the token faucet to mint tokens. The key only works on the counter.',
+		check: 2,
+		through: 'The app reached a contract it was never given.'
+	},
+	batch: {
+		label: 'Send a batch',
+		blocked:
+			'A batch can carry calls the account would have to check one by one, so temporary keys cannot send any.',
+		check: 1,
+		through: 'The batch went through.'
+	},
+	registerKey: {
+		label: 'Register another key',
+		blocked: 'The app asked the account to accept a second key, with rights the owner never gave.',
+		check: 1,
+		through: 'The app gave a second key rights of its own choosing.'
+	},
+	emptyCall: {
+		label: 'Claim zero length',
+		blocked: 'The message declares an empty instruction, then leaves “Add one” lying after it.',
+		check: 5,
+		through:
+			'The account passed on an empty call. The counter has nothing to run for one, so it failed after the fee was spent.'
+	},
+	dirtyAddress: {
+		label: 'Alter the padding',
+		blocked: 'The address is right, but one spare byte before it is not zero.',
+		check: 2,
+		through:
+			'The account accepted it, then Solidity refused to read the address. The operation was included and its fee was spent for nothing.'
+	},
+	stranger: {
+		label: 'Use a stranger’s key',
+		blocked: 'The same message, signed by a key the owner never registered.',
+		check: 0,
+		through: 'A key nobody registered was obeyed.'
+	}
+};
+
+export const ATTEMPT_IDS = Object.keys(ATTEMPTS) as AttemptId[];
+
+export type KeyStatus = 'active' | 'revoked' | 'expired' | 'replaced';
+
+const UNKNOWN_KEY: Record<Exclude<KeyStatus, 'expired'>, string> = {
+	active: CHECKS[0].refusal,
+	revoked: 'The owner revoked this key, so the account no longer knows it.',
+	replaced: 'The account has a new owner. Every key the previous owner gave out stopped at once.'
+};
+
+export type Verdict = { state: 'allowed' | 'blocked' | 'failed'; title: string; reason: string };
+
+export type Result = {
+	attempt: AttemptId;
+	outcome: 'executed' | 'reverted' | 'refused-by-account' | 'refused-by-entry-point';
+	/** The check that refused it, when the account did. */
+	refusedAt: CheckIndex | null;
+	/** State of the key when the operation was sent. */
+	key: KeyStatus;
+};
+
+export function describe({ attempt, outcome, refusedAt, key }: Result): Verdict {
+	const { blocked, check, through } = ATTEMPTS[attempt];
+	switch (outcome) {
+		case 'executed':
+			return { state: 'allowed', title: 'Allowed', reason: through };
+		case 'reverted':
+			return { state: 'failed', title: 'Let in, then failed', reason: through };
+		case 'refused-by-entry-point':
+			return {
+				state: 'blocked',
+				title: 'Blocked',
+				reason:
+					'The account recognised the key and reported when it expires. The EntryPoint saw that the time had passed.'
+			};
+		case 'refused-by-account': {
+			let reason: string = blocked;
+			if (refusedAt === 0 && attempt !== 'stranger') {
+				reason = UNKNOWN_KEY[key === 'expired' ? 'active' : key];
+			} else if (refusedAt !== null && refusedAt !== check) {
+				reason = `Another check caught it. ${CHECKS[refusedAt].refusal}`;
+			}
+			return { state: 'blocked', title: 'Blocked', reason };
+		}
+	}
+}

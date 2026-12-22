@@ -32,7 +32,11 @@ const execute = (target: Address, value: bigint, data: Hex) =>
 /** The one call the session key is allowed to make. */
 export const allowedCall = ({ counter }: Contracts): Hex => execute(counter, 0n, INCREMENT);
 
-type Context = { contracts: Contracts; sessionKey: Address };
+type Context = {
+	contracts: Contracts;
+	/** Address of a second key the thief controls. */
+	accomplice: Address;
+};
 
 export const attacks = {
 	/** Call a contract the key was not given. */
@@ -49,12 +53,12 @@ export const attacks = {
 	/** Attach the account's ether to the allowed call. */
 	sendEther: ({ contracts }: Context) => execute(contracts.counter, 1n, INCREMENT),
 
-	/** Ask the account to give this same key wider rights. */
-	promoteItself: ({ contracts, sessionKey }: Context) =>
+	/** Ask the account to register a second key with other rights. */
+	registerKey: ({ contracts, accomplice }: Context) =>
 		encodeFunctionData({
 			abi: SmartAccountAbi,
 			functionName: 'registerSessionKey',
-			args: [sessionKey, contracts.faucetToken, toFunctionSelector('claim()'), 0, 2 ** 40]
+			args: [accomplice, contracts.faucetToken, toFunctionSelector('claim()'), 0, 2 ** 40]
 		}),
 
 	/** Hide the call inside a batch, which session keys may not use. */

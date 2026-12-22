@@ -1,0 +1,150 @@
+import { describe, type AttemptId, type KeyStatus } from './attempts';
+import { readMessage } from './message';
+import type { Run, World } from './world';
+
+/** Produced once at build time by a real run, so the first paint needs no script. */
+export type FirstRun = {
+	run: Run;
+	allowedCall: `0x${string}`;
+	contracts: { counter: `0x${string}`; faucetToken: `0x${string}` };
+	/** Line of each check, in the order of `CHECKS`. */
+	checks: number[];
+	source: { firstLine: number; lines: string[] };
+};
+
+const FIRST_STEP_MS = 270;
+const STEP_MS = 340;
+
+/**
+ * State of the playground. A run executes at once; `step` then walks through the
+ * checks the contract really made, so a reader can follow a run that took milliseconds.
+ */
+export class Playground {
+	readonly allowedCall: `0x${string}`;
+	readonly contracts: FirstRun['contracts'];
+	readonly checks: number[];
+	readonly source: FirstRun['source'];
+
+	run = $state.raw() as Run;
+	/** Index of the check being replayed, or null once the result is shown. */
+	step = $state<number | null>(null);
+	keyStatus = $state<KeyStatus>('active');
+	keyTimeLeft = $state(60 * 60);
+	/** Indexes of the checks taken out of the contract. */
+	removed = $state.raw<number[]>([]);
+	/** `idle` until the contracts are loaded into the page. */
+	status = $state<'idle' | 'ready' | 'busy' | 'failed'>('idle');
+
+	message = $derived.by(() => readMessage(this.run.callData, this.allowedCall, this.contracts));
+	verdict = $derived(describe(this.run));
+
+	#world: Promise<World> | null = null;
+	#queue: Promise<void> = Promise.resolve();
+	#timer: ReturnType<typeof setTimeout> | undefined;
+
+	constructor(first: FirstRun) {
+		this.allowedCall = first.allowedCall;
+		this.contracts = first.contracts;
+		this.checks = first.checks;
+		this.source = first.source;
+		this.run = first.run;
+	}
+
+	/** Line to highlight: the check being replayed, or the one that settled the run. */
+	get line(): number {
+		return this.step === null ? this.run.line : this.checks[this.step];
+	}
+
+	/** Load the contracts and repeat the first run live, so the page's state is its own. */
+	async start(): Promise<void> {
+		await this.#act(async (world) => {
+			this.run = await world.attempt('addOne');
+		});
+	}
+
+	async try(attempt: AttemptId): Promise<void> {
+		await this.#act(async (world) => {
+			this.run = await world.attempt(attempt);
+			this.replay();
+		});
+	}
+
+	replay(): void {
+		clearTimeout(this.#timer);
+		if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+			this.step = null;
+			return;
+		}
+		const advance = (step: number) => {
+			if (step >= this.run.checksRun) {
+				this.step = null;
+				return;
+			}
+			this.step = step;
+			this.#timer = setTimeout(() => advance(step + 1), step === 0 ? FIRST_STEP_MS : STEP_MS);
+		};
+		advance(0);
+	}
+
+	skip(): void {
+		clearTimeout(this.#timer);
+		this.step = null;
+	}
+
+	/** Take the check that stopped this run out of the contract, and run it again. */
+	async removeBlockingCheck(): Promise<void> {
+		const { refusedAt, attempt } = this.run;
+		if (refusedAt === null) return;
+		await this.#setRemoved([...this.removed, refusedAt]);
+		await this.try(attempt);
+	}
+
+	async restoreChecks(): Promise<void> {
+		await this.#setRemoved([]);
+		await this.try(this.run.attempt);
+	}
+
+	revokeKey = () => this.#asOwner((world) => world.revokeKey());
+	changeOwner = () => this.#asOwner((world) => world.changeOwner());
+	issueKey = () => this.#asOwner((world) => world.issueKey());
+	skipAhead = () => this.#asOwner(async (world) => world.chain.advanceTime(world.keyTimeLeft + 60));
+
+	/** Stop the replay timer when the page goes away. */
+	destroy(): void {
+		clearTimeout(this.#timer);
+	}
+
+	/** Owner actions are followed by the allowed call, which shows what they changed. */
+	async #asOwner(action: (world: World) => Promise<void>): Promise<void> {
+		await this.#act(action);
+		if (this.status === 'ready') await this.try('addOne');
+	}
+
+	async #setRemoved(removed: number[]): Promise<void> {
+		await this.#act(async (world) => {
+			await world.chain.removeChecks(removed.map((index) => this.checks[index]));
+			this.removed = removed;
+		});
+	}
+
+	/** Actions run one after another, so a click made while the contracts load still counts. */
+	#act(action: (world: World) => Promise<void>): Promise<void> {
+		this.#queue = this.#queue.then(async () => {
+			this.status = 'busy';
+			try {
+				this.#world ??= import('./world').then(({ World }) => World.create());
+				const world = await this.#world;
+				await action(world);
+				this.keyStatus = world.keyStatus;
+				this.keyTimeLeft = world.keyTimeLeft;
+				this.status = 'ready';
+			} catch (error) {
+				console.error('The in-browser chain failed', error);
+				this.#world = null;
+				this.removed = [];
+				this.status = 'failed';
+			}
+		});
+		return this.#queue;
+	}
+}
