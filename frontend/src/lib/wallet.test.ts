@@ -147,6 +147,59 @@ describe('using the picked wallet', () => {
 		expect(wallet.selected?.name).toBe('Rabby');
 	});
 
+	it('asks nothing more of a wallet the visitor left halfway', async () => {
+		let answer = (_: string) => {};
+		const slow = extension('Slow', ALICE, {
+			eth_chainId: () => new Promise((resolve) => (answer = resolve))
+		});
+		const first = wallet.connect(slow.wallet);
+		await vi.waitFor(() => expect(slow.calls).toContain('eth_chainId'));
+		await wallet.connect(extension('Rabby', BOB).wallet);
+		answer('0x1');
+		await first;
+		expect(slow.calls).toEqual(['eth_requestAccounts', 'eth_chainId']);
+		expect(wallet.selected?.name).toBe('Rabby');
+	});
+
+	it('lets a second click on the same wallet wait for the first', async () => {
+		let approve = (_: string[]) => {};
+		const metamask = extension('MetaMask', ALICE, {
+			eth_requestAccounts: () => new Promise((resolve) => (approve = resolve))
+		});
+		const first = wallet.connect(metamask.wallet);
+		await wallet.connect(metamask.wallet);
+		approve([ALICE]);
+		await first;
+		expect(metamask.calls.filter((call) => call === 'eth_requestAccounts')).toHaveLength(1);
+		expect(wallet).toMatchObject({ address: ALICE, error: null, pending: null });
+	});
+
+	it('uses the account picked while the network prompt was open', async () => {
+		const metamask = extension('MetaMask', ALICE, {
+			wallet_switchEthereumChain: () => {
+				Object.assign(metamask.state, { account: BOB, chain: SEPOLIA });
+				return null;
+			}
+		});
+		metamask.state.chain = '0x1';
+		await wallet.connect(metamask.wallet);
+		expect(wallet.address).toBe(BOB);
+	});
+
+	it('believes an account change over an older answer', async () => {
+		let answer = (_: string[]) => {};
+		const metamask = extension('MetaMask', ALICE, {
+			eth_accounts: () => new Promise((resolve) => (answer = resolve))
+		});
+		await wallet.connect(metamask.wallet);
+		const change = wallet.changeAccount();
+		await vi.waitFor(() => expect(metamask.calls).toContain('eth_accounts'));
+		metamask.events.emit('accountsChanged', [BOB]);
+		answer([ALICE]);
+		await change;
+		expect(wallet.address).toBe(BOB);
+	});
+
 	it('stops listening to a wallet after leaving it', async () => {
 		const first = extension('MetaMask', ALICE);
 		await wallet.connect(first.wallet);
@@ -194,5 +247,10 @@ describe('using the picked wallet', () => {
 		metamask.events.emit('chainChanged', '0x1');
 		await vi.waitFor(() => expect(wallet.error).toContain('switch to the Sepolia'));
 		expect(wallet).toMatchObject({ correctChain: false, chainName: 'Chain 1', address: ALICE });
+
+		// Declining again from the page's own button keeps the wallet connected.
+		metamask.state.chain = '0x1';
+		await wallet.connect(metamask.wallet);
+		expect(wallet).toMatchObject({ connected: true, correctChain: false, error: 'User rejected.' });
 	});
 });

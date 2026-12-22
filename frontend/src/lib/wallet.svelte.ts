@@ -36,6 +36,8 @@ export class WalletState {
 
 	/** Id of the latest attempt, so picking another wallet drops the answer of the first. */
 	#attempt = 0;
+	/** Counts account changes the extension reports, which outrank an answer still on its way. */
+	#accountEvents = 0;
 
 	get connected() {
 		return this.address !== null;
@@ -53,29 +55,34 @@ export class WalletState {
 
 	/** Connect to an extension and move it to Sepolia. */
 	async connect(wallet: InstalledWallet) {
+		// Asking twice makes some extensions refuse the second request, and the first still stands.
+		if (this.pending?.id === wallet.id) return;
 		const attempt = ++this.#attempt;
 		const { provider } = wallet;
 		this.error = null;
 		this.pending = wallet;
 
 		try {
-			const [account] = await provider.request({ method: 'eth_requestAccounts' });
+			let [account] = await provider.request({ method: 'eth_requestAccounts' });
 			if (attempt !== this.#attempt) return;
 			if (!account) {
 				this.error = 'No account selected.';
 				return;
 			}
 
-			if (!(await onSepolia(provider))) {
+			const ready = await onSepolia(provider);
+			if (attempt !== this.#attempt) return;
+			if (!ready) {
 				await switchToSepolia(provider);
 				const switched = await onSepolia(provider);
+				// The visitor may have changed account while the network prompt was open.
+				[account = account] = await provider.request({ method: 'eth_accounts' });
 				if (attempt !== this.#attempt) return;
 				if (!switched) {
 					this.error = WRONG_NETWORK;
 					return;
 				}
 			}
-			if (attempt !== this.#attempt) return;
 
 			this.unlisten();
 			this.selected = wallet;
@@ -84,7 +91,8 @@ export class WalletState {
 			this.listen();
 		} catch (e) {
 			if (attempt !== this.#attempt) return;
-			this.disconnect();
+			// Declining to change network is no reason to drop a wallet that is connected.
+			if (!this.connected) this.disconnect();
 			this.error = messageOf(e, 'Failed to connect wallet');
 		} finally {
 			if (attempt === this.#attempt) this.pending = null;
@@ -97,7 +105,7 @@ export class WalletState {
 	 */
 	async changeAccount() {
 		const wallet = this.selected;
-		if (!wallet) return;
+		if (!wallet || this.pending) return;
 		const attempt = ++this.#attempt;
 		this.error = null;
 		this.pending = wallet;
@@ -107,8 +115,10 @@ export class WalletState {
 				method: 'wallet_requestPermissions',
 				params: [{ eth_accounts: {} }]
 			});
+			const events = this.#accountEvents;
 			const [account] = await wallet.provider.request({ method: 'eth_accounts' });
-			if (attempt === this.#attempt && account) this.use(account);
+			if (attempt !== this.#attempt || events !== this.#accountEvents) return;
+			if (account) this.use(account);
 		} catch (e) {
 			if (attempt !== this.#attempt || codeOf(e) === REJECTED) return;
 			this.error = `${wallet.name} can’t change the account from here. Change it in the extension.`;
@@ -139,6 +149,7 @@ export class WalletState {
 	}
 
 	private onAccountsChanged = (accounts: `0x${string}`[]) => {
+		this.#accountEvents += 1;
 		if (accounts.length === 0) this.disconnect();
 		else this.use(accounts[0]);
 	};
@@ -159,7 +170,8 @@ export class WalletState {
 		}
 		if (this.selected?.provider !== provider) return;
 		if (switched) this.chainId = SEPOLIA_CHAIN_ID;
-		this.error = switched ? null : WRONG_NETWORK;
+		// The visitor may have gone back by hand and dismissed the prompt.
+		this.error = this.correctChain ? null : WRONG_NETWORK;
 	};
 
 	private listen() {

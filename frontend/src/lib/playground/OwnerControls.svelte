@@ -1,8 +1,21 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import type { KeyStatus } from './attempts';
 	import type { Playground } from './playground.svelte';
 
 	let { playground }: { playground: Playground } = $props();
+
+	let actions: HTMLDivElement;
+
+	/** The buttons change with the key, so focus moves to the one that took their place. */
+	async function act(action: () => Promise<void>) {
+		const focused = actions.contains(document.activeElement);
+		await action();
+		await tick();
+		if (focused && !actions.contains(document.activeElement)) {
+			actions.querySelector('button')?.focus({ preventScroll: true });
+		}
+	}
 
 	const minutes = $derived(Math.ceil(playground.keyTimeLeft / 60));
 	const status: Record<KeyStatus, string> = $derived({
@@ -18,13 +31,13 @@
 		<h2>You are also the owner</h2>
 		<p role="status">{status[playground.keyStatus]}</p>
 	</div>
-	<div class="actions">
+	<div class="actions" bind:this={actions}>
 		{#if playground.keyStatus === 'active'}
-			<button type="button" onclick={playground.revokeKey}>Revoke the key</button>
-			<button type="button" onclick={playground.skipAhead}>Skip past its expiry</button>
-			<button type="button" onclick={playground.changeOwner}>Change the owner</button>
+			<button type="button" onclick={() => act(playground.revokeKey)}>Revoke the key</button>
+			<button type="button" onclick={() => act(playground.skipAhead)}>Skip past its expiry</button>
+			<button type="button" onclick={() => act(playground.changeOwner)}>Change the owner</button>
 		{:else}
-			<button type="button" class="issue" onclick={playground.issueKey}
+			<button type="button" class="issue" onclick={() => act(playground.issueKey)}
 				>Give the app a new key</button
 			>
 		{/if}

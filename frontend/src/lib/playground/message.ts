@@ -80,7 +80,7 @@ export function readMessage(
 		reading: OUTER_FUNCTIONS[outer] ?? 'Unknown',
 		note: single
 			? 'These four bytes tell the account to make one call.'
-			: 'These four bytes ask the account for something other than one call. It stops reading here.',
+			: 'These four bytes ask the account for something other than one call.',
 		check: 1,
 		shown: range(FUNCTION)
 	};
@@ -121,7 +121,7 @@ export function readMessage(
 			reading: padded ? `${target}, plus a stray byte` : target,
 			note: padded
 				? 'The address is right, but a byte that must be zero is not.'
-				: `The app chose the ${target.toLowerCase()}. This key only works on the counter.`,
+				: `The app chose the ${target.toLowerCase()}. The permission is for the counter.`,
 			check: 2,
 			shown: [TARGET[0], null, ADDRESS_START, null, TARGET[1] - 2, TARGET[1] - 1]
 		},
@@ -130,7 +130,7 @@ export function readMessage(
 			span: VALUE,
 			reading: value ? `${value} wei` : 'No ETH',
 			note: value
-				? 'One wei is the smallest amount of ETH. This key may not send any.'
+				? 'One wei is the smallest amount of ETH. Temporary keys may not send any.'
 				: 'Zero, so the app sends no money.',
 			check: 3,
 			shown: [VALUE[1] - 1]
@@ -158,12 +158,12 @@ export function readMessage(
 		{
 			label: 'Inner function',
 			span: ACTION,
-			reading: moved ? `${action} (decoy)` : length ? action : 'Never read',
+			reading: moved ? `${action} (decoy)` : length ? action : `${action}, left out`,
 			note: moved
 				? 'A check that looks at a fixed position sees the allowed function here. Solidity would run a different one.'
 				: length
-					? 'What the contract is asked to do. This key may only ask the counter to add one.'
-					: 'These bytes say “Add one”, but the length says to read nothing.',
+					? 'What the contract is asked to do. The permission is to ask the counter to add one.'
+					: 'These bytes say “Add one”, but the declared length leaves them out of the call.',
 			check: 6,
 			shown: range(ACTION)
 		}

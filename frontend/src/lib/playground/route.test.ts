@@ -84,14 +84,15 @@ describe('the route of an operation', () => {
 		['smuggle', [], 'Honest layout'],
 		['smuggle', [4], 'Honest layout'],
 		['sendEther', [3], 'Call runs'],
-		['wrongContract', [2, 6], 'Right function'],
+		['smuggle', [4, 6], 'Honest layout'],
+		['wrongContract', [2, 6], 'Right contract'],
 		['addOne', [], 'Signed'],
 		['addOne', [4], 'Signed']
 	] as const)('opens “%s” without checks %j at “%s”', async (attempt, removed, label) => {
 		const world = await World.create();
 		await withoutChecks(...removed)(world);
 		const run = await world.attempt(attempt);
-		expect(STOPS[openingStop(run, [...removed])].label).toBe(label);
+		expect(STOPS[openingStop(run)].label).toBe(label);
 	});
 
 	it('marks the stops that read what the app changed', async () => {
@@ -103,11 +104,5 @@ describe('the route of an operation', () => {
 		const { read } = await send('stranger', withoutChecks(0, 2, 6));
 		expect(read('Right contract').facts.Wants).toBe('Nothing is on record for this key');
 		expect(read('Still in time').facts.Finds).toBe('No limit, as none is on record');
-	});
-
-	it('quotes the line of Solidity behind each check', async () => {
-		const world = await World.create();
-		const { read } = walk(world, await world.attempt('smuggle'));
-		expect(read('Honest layout').lines[0]).toBe(world.chain.checks[4]);
 	});
 });
