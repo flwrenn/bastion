@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { encodeFunctionData, isAddress, toFunctionSelector } from 'viem';
 	import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 	import { wallet } from '$lib/wallet.svelte';
@@ -6,8 +7,15 @@
 	import { counterAddress, faucetTokenAddress } from '$lib/config';
 	import { sendRawUserOp } from '$lib/userOp';
 	import { truncateHex } from '$lib/explorer';
+	import { resolve } from '$app/paths';
+	import { danger, input, secondary, textLink } from './controls';
+	import CopyButton from './CopyButton.svelte';
+	import OperationResult from './OperationResult.svelte';
+	import SendButton from './SendButton.svelte';
+	import Status from './Status.svelte';
+	import { formatWindow, timeLeft } from './time';
 
-	let { accountAddress }: { accountAddress: `0x${string}` } = $props();
+	let { accountAddress, canSend }: { accountAddress: `0x${string}`; canSend: boolean } = $props();
 
 	// ── Targets & selectors ─────────────────────────────────────────────
 
@@ -195,191 +203,192 @@
 		}
 	}
 
-	function formatTime(unix: number): string {
-		return new Date(unix * 1000).toLocaleString();
-	}
-
-	function keyStatus(entry: SessionKeyEntry): { label: string; color: string } {
-		if (entry.revoked) return { label: 'Revoked', color: 'text-zinc-400' };
-		if (Date.now() / 1000 > entry.validUntil) return { label: 'Expired', color: 'text-red-400' };
-		return { label: 'Active', color: 'text-green-400' };
-	}
-
-	async function copyToClipboard(text: string) {
-		try {
-			await navigator.clipboard.writeText(text);
-		} catch {
-			// Fallback: select a temporary textarea (insecure context).
-			const el = document.createElement('textarea');
-			el.value = text;
-			el.style.position = 'fixed';
-			el.style.opacity = '0';
-			document.body.appendChild(el);
-			el.select();
-			document.execCommand('copy');
-			document.body.removeChild(el);
-		}
-	}
+	/** Ticks so that a key stops reading as active when its time runs out. */
+	let now = $state(Date.now() / 1000);
+	const clock = setInterval(() => (now = Date.now() / 1000), 1000);
+	onDestroy(() => clearInterval(clock));
 </script>
 
-<div class="space-y-6">
-	<!-- Register form -->
-	<div class="rounded-lg border border-zinc-800 bg-zinc-800/50 p-6">
-		<h3 class="text-lg font-semibold">Register Session Key</h3>
+{#snippet chevron()}
+	<svg
+		viewBox="0 0 20 20"
+		class="pointer-events-none absolute top-1/2 right-3 size-4.5 -translate-y-1/2 text-mute"
+		fill="none"
+		stroke="currentColor"
+		stroke-width="1.9"
+		stroke-linecap="round"
+		stroke-linejoin="round"
+		aria-hidden="true"
+	>
+		<path d="m5 7.5 5 5 5-5" />
+	</svg>
+{/snippet}
 
-		<div class="mt-4 space-y-4">
-			<!-- Key address -->
+<div class="grid lg:grid-cols-2">
+	<section class="p-5 sm:p-8">
+		<h3 class="text-xl">Register Session Key</h3>
+		<p class="mt-1 text-soft">
+			The key can call one function on one contract. It can’t send ETH, and it expires by itself.
+		</p>
+
+		<div class="mt-5 space-y-5">
 			<div>
-				<label for="sk-address" class="mb-1 block text-sm text-zinc-400">Key Address</label>
+				<label for="sk-address" class="mb-1.5 block text-[15px] font-semibold">Key Address</label>
 				<div class="flex gap-2">
 					<input
 						id="sk-address"
 						type="text"
 						bind:value={keyAddress}
 						placeholder="0x…"
-						class="flex-1 rounded border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-100 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
+						autocomplete="off"
+						spellcheck="false"
+						class="{input} min-w-0 flex-1 font-mono"
 					/>
-					<button
-						type="button"
-						onclick={generateKey}
-						class="cursor-pointer rounded bg-zinc-700 px-3 py-2 text-sm whitespace-nowrap text-zinc-200 hover:bg-zinc-600"
-					>
-						Generate
-					</button>
+					<button type="button" onclick={generateKey} class={secondary}>Generate</button>
 				</div>
 				{#if generatedPrivateKey}
-					<div class="mt-2 rounded border border-yellow-800/50 bg-yellow-900/20 p-2">
-						<p class="text-xs text-yellow-400">Private key (save for session key demo):</p>
-						<div class="mt-1 flex items-center gap-2">
-							<code class="flex-1 font-mono text-xs break-all text-yellow-300">
-								{generatedPrivateKey}
-							</code>
-							<button
-								type="button"
-								onclick={() => copyToClipboard(generatedPrivateKey!)}
-								class="cursor-pointer rounded bg-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-600"
-							>
-								Copy
-							</button>
+					<div class="mt-2.5 rounded-xl bg-warn-wash px-4 py-3">
+						<div class="flex items-center justify-between gap-3">
+							<p class="text-sm font-semibold text-warn">
+								Private key (save for session key demo):
+							</p>
+							<CopyButton text={generatedPrivateKey} class="-mr-1.5" />
 						</div>
+						<code class="block text-sm leading-relaxed break-all">{generatedPrivateKey}</code>
 					</div>
 				{/if}
 			</div>
 
-			<!-- Target contract -->
-			<div>
-				<label for="sk-target" class="mb-1 block text-sm text-zinc-400">Target Contract</label>
-				<select
-					id="sk-target"
-					bind:value={selectedTargetId}
-					class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
-				>
-					{#each TARGETS as target (target.id)}
-						<option value={target.id}>{target.label}</option>
-					{/each}
-				</select>
+			<div class="grid gap-5 sm:grid-cols-2 sm:gap-3">
+				<div>
+					<label for="sk-target" class="mb-1.5 block text-[15px] font-semibold">
+						Target Contract
+					</label>
+					<div class="relative">
+						<select
+							id="sk-target"
+							bind:value={selectedTargetId}
+							class="{input} appearance-none pr-10"
+						>
+							{#each TARGETS as target (target.id)}
+								<option value={target.id}>{target.label}</option>
+							{/each}
+						</select>{@render chevron()}
+					</div>
+				</div>
+				<div>
+					<label for="sk-fn" class="mb-1.5 block text-[15px] font-semibold">
+						Allowed Function
+					</label>
+					<div class="relative">
+						<select id="sk-fn" bind:value={selectedFnIndex} class="{input} appearance-none pr-10">
+							{#each selectedTarget.functions as fn, i (fn.selector)}
+								<option value={i}>{fn.label}</option>
+							{/each}
+						</select>{@render chevron()}
+					</div>
+				</div>
 			</div>
 
-			<!-- Allowed function -->
 			<div>
-				<label for="sk-fn" class="mb-1 block text-sm text-zinc-400">Allowed Function</label>
-				<select
-					id="sk-fn"
-					bind:value={selectedFnIndex}
-					class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
-				>
-					{#each selectedTarget.functions as fn, i (fn.selector)}
-						<option value={i}>{fn.label}</option>
-					{/each}
-				</select>
-			</div>
-
-			<!-- Validity duration -->
-			<div>
-				<label for="sk-duration" class="mb-1 block text-sm text-zinc-400">Valid for (minutes)</label
-				>
+				<label for="sk-duration" class="mb-1.5 block text-[15px] font-semibold">
+					Valid for (minutes)
+				</label>
 				<input
 					id="sk-duration"
 					type="number"
 					min="1"
 					max="10080"
 					bind:value={validMinutes}
-					class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
+					class="{input} sm:max-w-40"
 				/>
 			</div>
 
-			{#if registerError}
-				<p class="text-sm text-red-400">{registerError}</p>
-			{/if}
-
-			<button
-				type="button"
-				onclick={register}
-				disabled={registering}
-				class="w-full cursor-pointer rounded bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-			>
-				{registering ? 'Sending UserOp…' : 'Register Key'}
-			</button>
+			<div>
+				<SendButton {canSend} sending={registering} onclick={register}>Register Key</SendButton>
+				<OperationResult
+					waiting={registering
+						? 'Sign the request in your wallet. Then a Sepolia block has to include it.'
+						: null}
+					error={registerError}
+				/>
+			</div>
 		</div>
-	</div>
+	</section>
 
-	<!-- Registered keys list -->
-	{#if keys.length > 0}
-		<div class="rounded-lg border border-zinc-800 bg-zinc-800/50 p-6">
-			<h3 class="text-lg font-semibold">Registered Keys</h3>
-			<p class="mt-1 text-xs text-zinc-500">
-				Keys shown are from this session only. Refreshing the page will clear this list.
+	<section class="border-t border-line p-5 sm:p-8 lg:border-t-0 lg:border-l">
+		<h3 class="text-xl">Registered Keys</h3>
+		{#if keys.length === 0}
+			<p class="mt-1 text-soft">
+				None yet. A key you register shows up here, and you can revoke it at any time.
+			</p>
+		{:else}
+			<p class="mt-1 text-soft">
+				This list lives in this tab only. Reloading or leaving the page clears it, private keys
+				included.
 			</p>
 
-			<div class="mt-4 space-y-3">
+			<ul class="mt-3 divide-y divide-line">
 				{#each keys as entry, i (i)}
-					{@const status = keyStatus(entry)}
-					<div
-						class="rounded border p-3"
-						class:border-zinc-700={!entry.revoked}
-						class:border-zinc-800={entry.revoked}
-						class:opacity-60={entry.revoked}
-					>
-						<div class="flex items-start justify-between gap-2">
-							<div class="min-w-0 flex-1">
-								<p class="font-mono text-sm text-zinc-200">
-									{truncateHex(entry.address)}
-								</p>
-								<p class="mt-1 text-xs text-zinc-400">
-									{entry.targetName} · <code>{entry.functionName}</code>
-								</p>
-								<p class="mt-1 text-xs text-zinc-500">
-									{formatTime(entry.validAfter)} → {formatTime(entry.validUntil)}
-									<span class="ml-1 {status.color}">{status.label}</span>
-								</p>
-								{#if entry.privateKey && !entry.revoked}
-									<button
-										type="button"
-										onclick={() => copyToClipboard(entry.privateKey!)}
-										class="mt-1 cursor-pointer text-xs text-indigo-400 hover:text-indigo-300"
-									>
-										Copy private key
-									</button>
-								{/if}
-							</div>
-							{#if !entry.revoked}
+					<li class="py-4">
+						<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+							<p class="font-mono" title={entry.address}>{truncateHex(entry.address)}</p>
+							{#if entry.revoked}
+								<Status tone="idle">Revoked</Status>
+							{:else if now > entry.validUntil}
+								<Status tone="bad">Expired</Status>
+							{:else}
+								<Status tone="ok">Active</Status>
+							{/if}
+						</div>
+						<p class="mt-1 text-[15px]">
+							Can call <code class="text-[0.93em]">{entry.functionName}</code> on {entry.targetName}
+						</p>
+						<p class="text-[15px] text-soft">
+							{formatWindow(
+								entry.validAfter,
+								entry.validUntil
+							)}{#if !entry.revoked && now <= entry.validUntil},
+								{timeLeft(entry.validUntil - now)} left{/if}
+						</p>
+						{#if !entry.revoked}
+							<div class="mt-2.5 flex flex-wrap items-center gap-2">
 								<button
 									type="button"
 									onclick={() => revoke(i)}
 									disabled={entry.revoking}
-									class="cursor-pointer rounded bg-red-900/60 px-2.5 py-1 text-xs font-medium text-red-300 hover:bg-red-900/80 disabled:cursor-not-allowed disabled:opacity-50"
+									class={danger}
 								>
 									{entry.revoking ? 'Revoking…' : 'Revoke'}
 								</button>
-							{/if}
-						</div>
-					</div>
+								{#if entry.privateKey}
+									<CopyButton
+										text={entry.privateKey}
+										label="Copy private key"
+										class="min-h-11 px-3.5 text-[15px]"
+									/>
+								{/if}
+							</div>
+						{/if}
+					</li>
 				{/each}
-			</div>
+			</ul>
 
-			{#if revokeError}
-				<p class="mt-3 text-sm text-red-400">{revokeError}</p>
+			<OperationResult
+				waiting={keys.some((k) => k.revoking)
+					? 'Sign the request in your wallet. The key still works until a Sepolia block includes it.'
+					: null}
+				error={revokeError}
+			/>
+			{#if keys.some((k) => k.privateKey && !k.revoked)}
+				<p class="mt-3 text-[15px] text-soft">
+					To use a key, copy it and open the
+					<!-- A new tab, because leaving this page clears the list. -->
+					<a href={resolve('/sepolia/session')} target="_blank" class={textLink}>
+						Session key page in a new tab</a
+					>.
+				</p>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</section>
 </div>

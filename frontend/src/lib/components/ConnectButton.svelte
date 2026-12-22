@@ -1,38 +1,34 @@
 <script lang="ts">
 	import { wallet } from '$lib/wallet.svelte';
+	import { primary, secondary } from './controls';
+	import Status from './Status.svelte';
 
-	function truncate(addr: string) {
-		return addr.slice(0, 6) + '…' + addr.slice(-4);
+	let asking = $state(false);
+
+	/** `connect` also moves a connected wallet to Sepolia. */
+	async function connect() {
+		asking = true;
+		await wallet.connect();
+		asking = false;
 	}
 </script>
 
-{#if wallet.connected}
-	<div class="flex items-center gap-3">
-		{#if !wallet.correctChain}
-			<span class="text-sm text-red-400">{wallet.error ?? 'Wrong network'}</span>
-		{:else}
-			<span class="text-sm text-zinc-400">{wallet.chainName}</span>
-		{/if}
-		<span class="font-mono text-sm text-zinc-200">{truncate(wallet.address!)}</span>
-		<button
-			type="button"
-			class="cursor-pointer rounded bg-zinc-700 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-600"
-			onclick={() => wallet.disconnect()}
-		>
-			Disconnect
-		</button>
-	</div>
-{:else}
-	<div class="flex items-center gap-3">
-		{#if wallet.error}
-			<span class="text-sm text-red-400">{wallet.error}</span>
-		{/if}
-		<button
-			type="button"
-			class="cursor-pointer rounded bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
-			onclick={() => wallet.connect()}
-		>
+<div class="flex flex-wrap items-center gap-2.5">
+	{#if !wallet.connected}
+		<button type="button" class="{primary} w-full sm:w-auto" onclick={connect}>
 			Connect Wallet
 		</button>
-	</div>
-{/if}
+	{:else}
+		{#if !wallet.correctChain}
+			<button type="button" class={primary} onclick={connect}>Switch to Sepolia</button>
+		{/if}
+		<button type="button" class={secondary} onclick={() => wallet.disconnect()}>Disconnect</button>
+	{/if}
+</div>
+<div aria-live="polite">
+	{#if asking}
+		<p class="mt-3 text-[15px]"><Status tone="busy">Approve the request in your wallet.</Status></p>
+	{:else if wallet.error}
+		<p class="mt-3 text-[15px] wrap-anywhere"><Status tone="bad">{wallet.error}</Status></p>
+	{/if}
+</div>
