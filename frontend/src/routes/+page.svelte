@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import Inspector from '$lib/playground/Inspector.svelte';
+	import Journey from '$lib/playground/Journey.svelte';
 	import { Playground } from '$lib/playground/playground.svelte';
 
 	let { data } = $props();
@@ -16,3 +17,4 @@
 </script>
 
 <Inspector {playground} />
+<Journey {playground} />
