@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from 'svelte/motion';
 import { describe, type AttemptId, type KeyStatus } from './attempts';
 import { readMessage } from './message';
 import type { Run, World } from './world';
@@ -26,6 +27,10 @@ export class Playground {
 	readonly source: FirstRun['source'];
 
 	run = $state.raw() as Run;
+	/** Counts what the visitor sent, so a view can tell a new operation from a refresh. */
+	sent = $state(0);
+	/** False while the page still shows the run recorded when it was built. */
+	live = $state(false);
 	/** Index of the check being replayed, or null once the result is shown. */
 	step = $state<number | null>(null);
 	/** The account's counter as of the last result shown, so a replay never gives the ending away. */
@@ -42,6 +47,7 @@ export class Playground {
 
 	#world: Promise<World> | null = null;
 	#queue: Promise<void> = Promise.resolve();
+	#destroyed = false;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(first: FirstRun) {
@@ -62,6 +68,7 @@ export class Playground {
 	async start(): Promise<void> {
 		await this.#act(async (world) => {
 			this.run = await world.attempt('addOne');
+			this.live = true;
 			this.skip();
 		});
 	}
@@ -69,13 +76,15 @@ export class Playground {
 	async try(attempt: AttemptId): Promise<void> {
 		await this.#act(async (world) => {
 			this.run = await world.attempt(attempt);
+			this.live = true;
+			this.sent += 1;
 			this.replay();
 		});
 	}
 
 	replay(): void {
 		clearTimeout(this.#timer);
-		if (matchMedia('(prefers-reduced-motion: reduce)').matches) return this.skip();
+		if (prefersReducedMotion.current || this.#destroyed) return this.skip();
 		const advance = (step: number) => {
 			if (step >= this.run.checksRun) return this.skip();
 			this.step = step;
@@ -111,6 +120,7 @@ export class Playground {
 
 	/** Stop the replay timer when the page goes away. */
 	destroy(): void {
+		this.#destroyed = true;
 		clearTimeout(this.#timer);
 	}
 

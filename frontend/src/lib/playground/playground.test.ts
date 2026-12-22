@@ -79,6 +79,27 @@ describe('what the page says matches what the contracts do', () => {
 	});
 });
 
+it('calls the allowed call a break-in when only missing checks let the key in', async () => {
+	const world = await World.create();
+	await world.revokeKey();
+	const { run } = await removeUntilThrough(world, 'addOne');
+	expect(run.outcome).toBe('executed');
+	expect(describeRun(run)).toMatchObject({ state: 'breached' });
+	expect(describeRun(run).reason).toContain('should no longer work');
+});
+
+it('blames the clock only when the EntryPoint did', () => {
+	const refused = {
+		attempt: 'addOne',
+		outcome: 'refused-by-entry-point',
+		refusedAt: null
+	} as const;
+	const reason = (error: string) => describeRun({ ...refused, key: 'active', error }).reason;
+	expect(reason('AA22 expired or not due')).toContain('the time had passed');
+	expect(reason('AA25 invalid account nonce')).toContain('AA25 invalid account nonce');
+	expect(reason('AA25 invalid account nonce')).not.toContain('time');
+});
+
 describe('readMessage', () => {
 	const read = async (attempt: AttemptId) => {
 		const world = await World.create();

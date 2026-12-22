@@ -8,10 +8,11 @@
 	const COLUMNS = 8;
 
 	const run = $derived(playground.run);
-	/** Unknown until the operation has finished its route. */
-	const block = $derived(playground.step === null ? run.blockNumber : null);
-	/** Starts over whenever another operation reaches a block. */
-	let history: History | null = $derived(block === null ? null : record(block));
+	const block = $derived(run.blockNumber);
+	/** Starts over whenever another operation reaches a block, but not for a replay. */
+	let recorded: History | null = $derived(block === null ? null : record(block));
+	/** Nothing to show until the operation has finished its route. */
+	const history = $derived(playground.step === null ? recorded : null);
 
 	type Scene = { title: string; text: string; button: string; act: () => void };
 
@@ -42,7 +43,7 @@
 					};
 		}
 		const { chain, phase } = history;
-		const next = () => (history = history && advance(history));
+		const next = () => (recorded = recorded && advance(recorded));
 		switch (phase) {
 			case 'recorded':
 				return chain.replaced
@@ -122,9 +123,7 @@
 		<!-- One button for every step, so focus stays put while its label changes. -->
 		<button type="button" onclick={() => scene.act()}>{scene.button}</button>
 		{#if playground.status === 'failed'}
-			<p class="failure" role="alert">
-				The contracts could not load, so nothing ran. Check your connection and try again.
-			</p>
+			<p class="failure">Nothing ran. Reload the page to try again.</p>
 		{/if}
 		<p class="note">
 			A staged example of the rule in Bastion’s
@@ -204,7 +203,7 @@
 							<td>{history.row}</td>
 							<td>{ATTEMPTS[run.attempt].label}</td>
 							<td>{run.outcome === 'executed' ? 'Succeeded' : 'Failed'}</td>
-							<td class="gas">{run.gasUsed.toLocaleString('en-US')}</td>
+							<td class="gas">{run.gasUsed?.toLocaleString('en-US')}</td>
 						</tr>
 					{/key}
 				{:else}
