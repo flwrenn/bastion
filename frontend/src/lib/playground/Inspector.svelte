@@ -46,7 +46,9 @@
 	</div>
 	<p class="counter">
 		<span>Your counter</span>
-		<output class:breached={step === null && verdict.state === 'breached'}>{run.counter}</output>
+		<output class:breached={step === null && verdict.state === 'breached'}
+			>{playground.counter}</output
+		>
 	</p>
 </section>
 

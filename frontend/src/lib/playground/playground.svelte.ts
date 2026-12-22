@@ -28,6 +28,8 @@ export class Playground {
 	run = $state.raw() as Run;
 	/** Index of the check being replayed, or null once the result is shown. */
 	step = $state<number | null>(null);
+	/** The account's counter as of the last result shown, so a replay never gives the ending away. */
+	counter = $state(0);
 	keyStatus = $state<KeyStatus>('active');
 	keyTimeLeft = $state(60 * 60);
 	/** Indexes of the checks taken out of the contract. */
@@ -48,6 +50,7 @@ export class Playground {
 		this.checks = first.checks;
 		this.source = first.source;
 		this.run = first.run;
+		this.counter = first.run.counter;
 	}
 
 	/** Line to highlight: the check being replayed, or the one that settled the run. */
@@ -59,6 +62,7 @@ export class Playground {
 	async start(): Promise<void> {
 		await this.#act(async (world) => {
 			this.run = await world.attempt('addOne');
+			this.skip();
 		});
 	}
 
@@ -71,24 +75,20 @@ export class Playground {
 
 	replay(): void {
 		clearTimeout(this.#timer);
-		if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-			this.step = null;
-			return;
-		}
+		if (matchMedia('(prefers-reduced-motion: reduce)').matches) return this.skip();
 		const advance = (step: number) => {
-			if (step >= this.run.checksRun) {
-				this.step = null;
-				return;
-			}
+			if (step >= this.run.checksRun) return this.skip();
 			this.step = step;
 			this.#timer = setTimeout(() => advance(step + 1), step === 0 ? FIRST_STEP_MS : STEP_MS);
 		};
 		advance(0);
 	}
 
+	/** Show the result now. */
 	skip(): void {
 		clearTimeout(this.#timer);
 		this.step = null;
+		this.counter = this.run.counter;
 	}
 
 	/** Take the check that stopped this run out of the contract, and run it again. */
