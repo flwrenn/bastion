@@ -3,17 +3,14 @@ import {
 	createWalletClient,
 	custom,
 	http,
-	numberToHex,
 	type Account,
 	type Chain,
-	type EIP1193Provider,
 	type Transport,
 	type WalletClient
 } from 'viem';
 import { sepolia } from 'viem/chains';
 import type { InstalledWallet } from './installedWallets.svelte';
-
-const SEPOLIA_CHAIN_ID = sepolia.id;
+import { codeOf, Connection, LeftWallet } from './walletConnection';
 
 export const publicClient = createPublicClient({
 	chain: sepolia,
@@ -21,86 +18,66 @@ export const publicClient = createPublicClient({
 });
 
 const REJECTED = 4001;
-const CHAIN_NOT_ADDED = 4902;
 const WRONG_NETWORK = 'Please switch to the Sepolia network.';
 
+/** What the page shows of the visitor's wallet. {@link Connection} talks to the extension. */
 export class WalletState {
 	address = $state<`0x${string}` | null>(null);
 	chainId = $state<number | null>(null);
 	client = $state<WalletClient<Transport, Chain, Account> | null>(null);
 	error = $state<string | null>(null);
-	/** The extension the visitor picked. Every request goes to it, never to `window.ethereum`. */
+	/** The extension in use, once it has shared an account on Sepolia. */
 	selected = $state.raw<InstalledWallet | null>(null);
 	/** The extension that is waiting for the visitor to answer. */
 	pending = $state.raw<InstalledWallet | null>(null);
 
-	/** Id of the latest attempt, so picking another wallet drops the answer of the first. */
-	#attempt = 0;
-	/** Counts account changes the extension reports, which outrank an answer still on its way. */
-	#accountEvents = 0;
+	#connection: Connection | null = null;
 
 	get connected() {
 		return this.address !== null;
 	}
 
 	get correctChain() {
-		return this.chainId === SEPOLIA_CHAIN_ID;
+		return this.chainId === sepolia.id;
 	}
 
 	get chainName() {
-		if (this.chainId === SEPOLIA_CHAIN_ID) return 'Sepolia';
+		if (this.correctChain) return 'Sepolia';
 		if (this.chainId !== null) return `Chain ${this.chainId}`;
 		return null;
 	}
 
-	/** Connect to an extension and move it to Sepolia. */
+	/** Leave the current extension, if any, and connect to this one on Sepolia. */
 	async connect(wallet: InstalledWallet) {
 		// Asking twice makes some extensions refuse the second request, and the first still stands.
 		if (this.pending?.id === wallet.id) return;
-		const attempt = ++this.#attempt;
-		/** Checked after every answer, so a wallet the visitor left is asked nothing more. */
-		const current = () => attempt === this.#attempt;
-		const { provider } = wallet;
-		this.error = null;
-		this.pending = wallet;
+		this.disconnect();
+		const connection = new Connection(wallet, () => this.#sync());
+		this.#connection = connection;
 
-		try {
-			let [account] = await provider.request({ method: 'eth_requestAccounts' });
-			if (!current()) return;
-			let ready = Boolean(account) && (await onSepolia(provider));
-			if (!current()) return;
-			if (account && !ready) {
-				await switchToSepolia(provider, current);
-				if (!current()) return;
-				ready = await onSepolia(provider);
-				if (!current()) return;
+		await this.#waitFor(connection, async () => {
+			if (await connection.requestAccount()) {
+				if (!(await connection.moveToSepolia())) throw new Error(WRONG_NETWORK);
 				// The visitor may have changed account while the network prompt was open.
-				[account] = await provider.request({ method: 'eth_accounts' });
-				if (!current()) return;
+				await connection.readAccount();
 			}
-			if (!account) {
-				this.disconnect();
-				this.error = 'No account selected.';
-				return;
-			}
-			if (!ready) {
-				this.error = WRONG_NETWORK;
-				return;
-			}
-
-			this.unlisten();
+			if (!connection.account.value) throw new Error('No account selected.');
 			this.selected = wallet;
-			this.chainId = SEPOLIA_CHAIN_ID;
-			this.use(account);
-			this.listen();
-		} catch (e) {
-			if (!current()) return;
-			// Declining to change network is no reason to drop a wallet that is connected.
-			if (!this.connected) this.disconnect();
-			this.error = messageOf(e, 'Failed to connect wallet');
-		} finally {
-			if (current()) this.pending = null;
-		}
+			this.#sync();
+		}).catch((error) => {
+			this.disconnect();
+			this.error = messageOf(error, 'Failed to connect wallet');
+		});
+	}
+
+	/** Ask the connected extension to come back to Sepolia. It stays connected if declined. */
+	async switchNetwork() {
+		const connection = this.#connection;
+		if (!connection || this.pending) return;
+		await this.#waitFor(connection, () => connection.moveToSepolia()).catch(() => {});
+		if (connection !== this.#connection) return;
+		this.#sync();
+		if (!this.correctChain) this.error = WRONG_NETWORK;
 	}
 
 	/**
@@ -108,32 +85,23 @@ export class WalletState {
 	 * the site before keeps returning the same account.
 	 */
 	async changeAccount() {
-		const wallet = this.selected;
-		if (!wallet || this.pending) return;
-		const attempt = ++this.#attempt;
-		this.error = null;
-		this.pending = wallet;
-
-		try {
-			await wallet.provider.request({
-				method: 'wallet_requestPermissions',
-				params: [{ eth_accounts: {} }]
-			});
-			const events = this.#accountEvents;
-			const [account] = await wallet.provider.request({ method: 'eth_accounts' });
-			if (attempt !== this.#attempt || events !== this.#accountEvents) return;
-			if (account) this.use(account);
-		} catch (e) {
-			if (attempt !== this.#attempt || codeOf(e) === REJECTED) return;
-			this.error = `${wallet.name} can’t change the account from here. Change it in the extension.`;
-		} finally {
-			if (attempt === this.#attempt) this.pending = null;
-		}
+		const connection = this.#connection;
+		if (!connection || this.pending) return;
+		await this.#waitFor(connection, async () => {
+			await connection.ask((provider) =>
+				provider.request({ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }] })
+			);
+			await connection.readAccount();
+			this.#sync();
+		}).catch((error) => {
+			if (codeOf(error) === REJECTED) return;
+			this.error = `${connection.wallet.name} can’t change the account from here. Change it in the extension.`;
+		});
 	}
 
 	disconnect() {
-		++this.#attempt;
-		this.unlisten();
+		this.#connection?.close();
+		this.#connection = null;
 		this.address = null;
 		this.chainId = null;
 		this.client = null;
@@ -142,80 +110,40 @@ export class WalletState {
 		this.pending = null;
 	}
 
-	private use(account: `0x${string}`) {
-		if (!this.selected) return;
-		this.address = account;
-		this.client = createWalletClient({
-			account,
-			chain: sepolia,
-			transport: custom(this.selected.provider)
-		});
-	}
-
-	private onAccountsChanged = (accounts: `0x${string}`[]) => {
-		this.#accountEvents += 1;
-		if (accounts.length === 0) this.disconnect();
-		else this.use(accounts[0]);
-	};
-
-	private onChainChanged = async (chainIdHex: string) => {
-		const provider = this.selected?.provider;
-		this.chainId = Number(chainIdHex);
-		if (!provider || this.chainId === SEPOLIA_CHAIN_ID) {
-			this.error = null;
-			return;
-		}
-		let switched = false;
+	/** Show the extension as pending during a task. Ends quietly if the visitor leaves it. */
+	async #waitFor(connection: Connection, task: () => Promise<unknown>): Promise<void> {
+		this.error = null;
+		this.pending = connection.wallet;
 		try {
-			await switchToSepolia(provider, () => this.selected?.provider === provider);
-			switched = await onSepolia(provider);
-		} catch {
-			// Declined, or the wallet cannot switch. Either way it is still on another network.
+			await task();
+		} catch (error) {
+			if (!(error instanceof LeftWallet)) throw error;
+		} finally {
+			if (connection === this.#connection) this.pending = null;
 		}
-		if (this.selected?.provider !== provider) return;
-		if (switched) this.chainId = SEPOLIA_CHAIN_ID;
-		// The visitor may have gone back by hand and dismissed the prompt.
-		this.error = this.correctChain ? null : WRONG_NETWORK;
-	};
-
-	private listen() {
-		this.selected?.provider.on('accountsChanged', this.onAccountsChanged);
-		this.selected?.provider.on('chainChanged', this.onChainChanged);
 	}
 
-	private unlisten() {
-		this.selected?.provider.removeListener('accountsChanged', this.onAccountsChanged);
-		this.selected?.provider.removeListener('chainChanged', this.onChainChanged);
+	/** Bring the page in line with what the extension last said. */
+	#sync() {
+		const connection = this.#connection;
+		if (!connection || !this.selected) return;
+		const account = connection.account.value;
+		if (!account) return this.disconnect();
+		if (account !== this.address) {
+			this.address = account;
+			this.client = createWalletClient({
+				account,
+				chain: sepolia,
+				transport: custom(connection.wallet.provider)
+			});
+		}
+
+		const wasOnSepolia = this.correctChain;
+		this.chainId = connection.chainId.value;
+		if (this.correctChain && this.error === WRONG_NETWORK) this.error = null;
+		if (wasOnSepolia && !this.correctChain) void this.switchNetwork();
 	}
 }
-
-async function onSepolia(provider: EIP1193Provider): Promise<boolean> {
-	return Number(await provider.request({ method: 'eth_chainId' })) === SEPOLIA_CHAIN_ID;
-}
-
-async function switchToSepolia(provider: EIP1193Provider, wanted: () => boolean): Promise<void> {
-	const chainId = numberToHex(SEPOLIA_CHAIN_ID);
-	try {
-		await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] });
-	} catch (e) {
-		if (codeOf(e) !== CHAIN_NOT_ADDED) throw e;
-		if (!wanted()) return;
-		await provider.request({
-			method: 'wallet_addEthereumChain',
-			params: [
-				{
-					chainId,
-					chainName: sepolia.name,
-					nativeCurrency: sepolia.nativeCurrency,
-					rpcUrls: [sepolia.rpcUrls.default.http[0]],
-					blockExplorerUrls: [sepolia.blockExplorers.default.url]
-				}
-			]
-		});
-	}
-}
-
-const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code;
 
 /** Extensions often reject with a plain object rather than an Error. */
 function messageOf(error: unknown, fallback: string): string {

@@ -371,7 +371,7 @@
 						{#if canExecute}
 							The account accepts this call from the key and refuses every other one.
 						{:else}
-							This function needs arguments, and this page only runs functions that take none.
+							This page can only run <code>increment()</code> and <code>claim()</code>.
 						{/if}
 					{:else}
 						The EntryPoint refuses operations from this key now. The owner can register a new one on
@@ -390,7 +390,7 @@
 					{:else if !isActive}
 						Key Expired
 					{:else if !canExecute}
-						Requires Arguments
+						Not Supported Here
 					{:else}
 						Execute {selectorLabel}
 					{/if}

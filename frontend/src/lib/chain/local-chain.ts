@@ -221,10 +221,12 @@ export class LocalChain {
 		return this.#blockNumber;
 	}
 
-	/** Move the chain's clock forward. */
-	advanceTime(seconds: number): void {
+	/** Move the chain's clock forward, once everything already asked of it is done. */
+	advanceTime(seconds: number): Promise<void> {
 		if (seconds < 0) throw new RangeError('Chain time only moves forward');
-		this.#time += seconds;
+		return this.#exclusive(async () => {
+			this.#time += seconds;
+		});
 	}
 
 	/** Lines of SmartAccount.sol holding the checks a session key must pass, in order. */
@@ -291,7 +293,9 @@ export class LocalChain {
 	}
 
 	async balanceOf(address: Address): Promise<bigint> {
-		const account = await this.#evm.stateManager.getAccount(createAddressFromString(address));
+		const account = await this.#exclusive(() =>
+			this.#evm.stateManager.getAccount(createAddressFromString(address))
+		);
 		return account?.balance ?? 0n;
 	}
 

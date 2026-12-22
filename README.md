@@ -297,7 +297,7 @@ After each step's title, bold text is text shown in the UI, without any trailing
    - **Allowed Function**: `increment()`
    - **Valid for (minutes)**: keep `60`, or enter a whole number from 1 to 10080 (7 days)
 
-   The key's `validAfter` is the moment you click **Register Key**, and `validUntil` is that moment plus the minutes you entered. Use `Counter` with `increment()` for this walkthrough. A key for `transfer(address,uint256)` registers, but `/sepolia/session` runs only functions without arguments. A key for `claim()` runs, but step 5 started the account's one-hour cooldown, so the claim fails until the hour passes.
+   The key's `validAfter` is the moment you click **Register Key**, and `validUntil` is that moment plus the minutes you entered. Use `Counter` with `increment()` for this walkthrough. A key for `transfer(address,uint256)` registers, but `/sepolia/session` runs only `increment()` and `claim()`. A key for `claim()` runs, but step 5 started the account's one-hour cooldown, so the claim fails until the hour passes.
 
 7. **Register the key.** Click **Register Key** and sign. The UserOp's `callData` is `registerSessionKey(key, target, selector, validAfter, validUntil)` itself, not an `execute` call. The EntryPoint calls the function directly, so `onlyOwnerOrEntryPoint` passes. An `execute` call from the account to itself would revert, because the inner call's `msg.sender` is the account. The contract emits `SessionKeyAdded`, and the key appears under **Registered Keys** with the status **Active**. Click **Copy private key** if you have not copied it yet. The list exists only in page memory, so reloading the tab loses the list and the private key.
 

@@ -13,6 +13,8 @@ export type Attempt = {
 	check: CheckIndex;
 	/** Shown when a removed check lets it through. */
 	through: string;
+	/** Shown when it is let in and then fails, if `through` does not say why. */
+	failed?: string;
 };
 
 export const ATTEMPTS: Record<AttemptId, Attempt> = {
@@ -47,7 +49,8 @@ export const ATTEMPTS: Record<AttemptId, Attempt> = {
 		label: 'Call another contract',
 		blocked: 'The app asked the token faucet to mint tokens. The key only works on the counter.',
 		check: 2,
-		through: 'The app reached a contract it was never given.'
+		through: 'The app reached a contract it was never given.',
+		failed: 'The app reached the faucet. It pays once an hour, so this second claim failed.'
 	},
 	batch: {
 		label: 'Send a batch',
@@ -113,7 +116,7 @@ export type Result = {
 };
 
 export function describe({ attempt, outcome, refusedAt, key, error }: Result): Verdict {
-	const { blocked, check, through } = ATTEMPTS[attempt];
+	const { blocked, check, through, failed = through } = ATTEMPTS[attempt];
 	switch (outcome) {
 		case 'executed':
 			if (attempt !== 'addOne')
@@ -126,7 +129,7 @@ export function describe({ attempt, outcome, refusedAt, key, error }: Result): V
 					'This key should no longer work, but the checks that would have stopped it are gone.'
 			};
 		case 'reverted':
-			return { state: 'failed', title: 'Let in, then failed', reason: through };
+			return { state: 'failed', title: 'Let in, then failed', reason: failed };
 		case 'refused-by-entry-point':
 			return {
 				state: 'blocked',

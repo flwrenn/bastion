@@ -324,8 +324,8 @@
 			</p>
 		{:else}
 			<p class="mt-1 text-soft">
-				This list lives in this tab only. Reloading or leaving the page clears it, private keys
-				included.
+				This list lives in this tab only. Reloading, leaving the page or changing account clears it,
+				private keys included.
 			</p>
 
 			<ul class="mt-3 divide-y divide-line">

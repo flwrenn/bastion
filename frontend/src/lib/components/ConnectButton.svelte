@@ -21,11 +21,10 @@
 			</li>
 		{/each}
 	</ul>
-{:else if wallet.selected}
-	{@const current = wallet.selected}
+{:else}
 	<div class="flex flex-wrap items-center gap-2.5">
 		{#if !wallet.correctChain}
-			<button type="button" class={primary} onclick={() => wallet.connect(current)}>
+			<button type="button" class={primary} onclick={() => wallet.switchNetwork()}>
 				Switch to Sepolia
 			</button>
 		{/if}
