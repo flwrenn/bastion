@@ -3,8 +3,14 @@ package indexer
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 type stubHeadSubscription struct {
@@ -204,5 +210,91 @@ func TestSubscriptionConnectTimeoutUsesRequestTimeout(t *testing.T) {
 	service := &Service{cfg: Config{RequestTimeout: 7 * time.Second}}
 	if got := service.subscriptionConnectTimeout(); got != 7*time.Second {
 		t.Fatalf("expected request timeout %s, got %s", 7*time.Second, got)
+	}
+}
+
+const newHeadNotification = `{"jsonrpc":"2.0","method":"eth_subscription","params":{"subscription":"0x1","result":{"number":"0x64"}}}`
+
+// headNode is a WebSocket RPC node that acknowledges newHeads subscriptions
+// and then hands each connection, numbered from 1, to serve.
+type headNode struct {
+	url         string
+	connections atomic.Int32
+	pings       atomic.Int32
+}
+
+func newHeadNode(t *testing.T, serve func(ctx context.Context, conn *websocket.Conn, connection int32)) *headNode {
+	t.Helper()
+
+	node := &headNode{}
+	ctx, cancel := context.WithCancel(context.Background())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			OnPingReceived: func(context.Context, []byte) bool {
+				node.pings.Add(1)
+				return true
+			},
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		if err := conn.Write(ctx, websocket.MessageText, []byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`)); err != nil {
+			return
+		}
+		serve(ctx, conn, node.connections.Add(1))
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(cancel)
+	node.url = "ws" + strings.TrimPrefix(server.URL, "http")
+	return node
+}
+
+// startHeadSubscriptionLoop runs the loop against node until the test ends
+// and returns the channel it wakes the indexer on.
+func startHeadSubscriptionLoop(t *testing.T, node *headNode, requestTimeout time.Duration) <-chan struct{} {
+	t.Helper()
+
+	service := &Service{
+		cfg:                          Config{WSURL: node.url, RequestTimeout: requestTimeout},
+		newHeadSubscriptionFactory:   newWebSocketHeadSubscription,
+		subscriptionReconnectBackoff: time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	wakeCh := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		service.runHeadSubscriptionLoop(ctx, wakeCh)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return wakeCh
+}
+
+// The first connection delivers a head and then goes silent without closing:
+// TCP stays up, but nothing answers. The loop must notice and reconnect, or
+// heads stop waking the indexer until the process restarts.
+func TestHeadSubscriptionReconnectsWhenPeerGoesSilent(t *testing.T) {
+	t.Parallel()
+
+	node := newHeadNode(t, func(ctx context.Context, conn *websocket.Conn, _ int32) {
+		_ = conn.Write(ctx, websocket.MessageText, []byte(newHeadNotification))
+		<-ctx.Done()
+	})
+	wakeCh := startHeadSubscriptionLoop(t, node, 100*time.Millisecond)
+
+	for _, head := range []string{"before the peer went silent", "after reconnecting"} {
+		select {
+		case <-wakeCh:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no wake-up %s; the node saw %d connection(s)", head, node.connections.Load())
+		}
 	}
 }
