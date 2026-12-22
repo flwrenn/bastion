@@ -17,6 +17,9 @@ const own = (world: World, callData: Hex) => world.attempt({ attempt: 'custom', 
 const without = (world: World, ...checks: number[]) =>
 	world.chain.removeChecks(checks.map((index) => world.chain.checks[index]));
 
+/** Hundreds of operations take seconds, and longer while other checks share the machine. */
+const SWEEP = { timeout: 60_000 };
+
 /** Everything the page would say about a run, as one text. */
 function pageText(world: World, run: Run): string {
 	const message = readMessage(run, world.allowedCall, world.chain.contracts);
@@ -78,7 +81,7 @@ function* messagesNear(world: World, count: number, seed: number) {
 }
 
 describe('any message a visitor writes', () => {
-	it('is refused by the real contract, or only adds one', async () => {
+	it('is refused by the real contract, or only adds one', SWEEP, async () => {
 		const world = await World.create();
 		const seen = { allowed: 0, blocked: 0 };
 		for (const { message } of messagesNear(world, 150, 1)) {
@@ -94,30 +97,34 @@ describe('any message a visitor writes', () => {
 		expect(Math.min(seen.allowed, seen.blocked)).toBeGreaterThan(10);
 	});
 
-	it('names the missing check that let it in, and leaves the account as it was', async () => {
-		const world = await World.create();
-		const holes = new Set<number>();
-		const damages = new Set<string>();
-		for (const { message, removed } of messagesNear(world, 120, 2)) {
-			await without(world, ...removed);
-			const run = await own(world, message);
-			expect(pageText(world, run), message).not.toMatch(/undefined|NaN|Infinity|""/);
-			await without(world);
-			if (run.outcome === 'executed' || run.outcome === 'reverted') {
-				// The untouched contract is the judge of which check was missing.
-				expect((await own(world, message)).refusedAt, message).toBe(run.hole);
-				if (run.hole !== null) holes.add(run.hole);
+	it(
+		'names the missing check that let it in, and leaves the account as it was',
+		SWEEP,
+		async () => {
+			const world = await World.create();
+			const holes = new Set<number>();
+			const damages = new Set<string>();
+			for (const { message, removed } of messagesNear(world, 120, 2)) {
+				await without(world, ...removed);
+				const run = await own(world, message);
+				expect(pageText(world, run), message).not.toMatch(/undefined|NaN|Infinity|""/);
+				await without(world);
+				if (run.outcome === 'executed' || run.outcome === 'reverted') {
+					// The untouched contract is the judge of which check was missing.
+					expect((await own(world, message)).refusedAt, message).toBe(run.hole);
+					if (run.hole !== null) holes.add(run.hole);
+				}
+				if (run.damage) {
+					damages.add(run.damage);
+					expect(run.counter, message).toBe(run.counterBefore);
+					expect(await world.chain.balanceOf(world.account)).toBe(parseEther('1'));
+					expect((await world.attempt('addOne')).outcome, message).toBe('executed');
+				}
 			}
-			if (run.damage) {
-				damages.add(run.damage);
-				expect(run.counter, message).toBe(run.counterBefore);
-				expect(await world.chain.balanceOf(world.account)).toBe(parseEther('1'));
-				expect((await world.attempt('addOne')).outcome, message).toBe('executed');
-			}
+			expect(holes.size).toBeGreaterThan(3);
+			expect(damages.size).toBeGreaterThan(1);
 		}
-		expect(holes.size).toBeGreaterThan(3);
-		expect(damages.size).toBeGreaterThan(1);
-	});
+	);
 
 	it('can take the account over when one check is gone, and the owner gets it back', async () => {
 		const world = await World.create();
