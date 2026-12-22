@@ -457,6 +457,25 @@
 		color: var(--color-soft);
 	}
 
+	@container (max-width: 340px) {
+		.board {
+			padding-inline: 8px;
+		}
+
+		.span {
+			font-size: 11px;
+		}
+
+		table {
+			font-size: 13px;
+		}
+
+		th,
+		td {
+			padding-inline: 3px;
+		}
+	}
+
 	@container (min-width: 600px) {
 		.reorg {
 			padding: 30px;

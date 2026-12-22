@@ -27,7 +27,7 @@
 		else if (feed.status === 'connected') lost = false;
 	});
 	$effect(() => {
-		if (feed.answers) lost = false;
+		if (feed.pages) lost = false;
 	});
 
 	const answered = $derived(feed.stats !== null || feed.operations.length > 0);

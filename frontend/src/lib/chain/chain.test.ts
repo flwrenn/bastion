@@ -193,7 +193,7 @@ describe('keys that should no longer work', () => {
 	});
 
 	it('has the EntryPoint refuse an expired key that the account itself accepts', async () => {
-		world.chain.advanceTime(2 * HOUR);
+		await world.chain.advanceTime(2 * HOUR);
 		const operation = await world.asKey(allowedCall(world.chain.contracts));
 		expect(operation.outcome).toEqual({
 			status: 'refused',
@@ -240,12 +240,16 @@ it('gives operations sent at the same moment their own nonces', async () => {
 it('keeps operations sent at the same moment from corrupting each other', async () => {
 	const { chain, account } = world;
 	const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
-	const [ok, refused, count] = await Promise.all([
+	const [ok, refused, count, , funds] = await Promise.all([
 		world.asKey(allowedCall(chain.contracts)),
 		world.asKey(attacks.sendEther(context)),
-		chain.counterOf(account)
+		chain.counterOf(account),
+		chain.fund(account, 5n),
+		chain.balanceOf(account),
+		chain.advanceTime(2 * HOUR)
 	]);
 	expect(ok.outcome.status).toBe('executed');
 	expect(guardOf(refused)).toContain('callData[36:68]');
 	expect(count).toBe(1n);
+	expect(funds).toBe(parseEther('1') + 5n);
 });

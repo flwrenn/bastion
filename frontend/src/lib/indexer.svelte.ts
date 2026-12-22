@@ -63,8 +63,8 @@ class IndexerFeed {
 	operations = $state<UserOperation[]>([]);
 	stats = $state<IndexerStats | null>(null);
 	status = $state<FeedStatus>('disconnected');
-	/** Counts the answers from the REST API, so a page can tell a recovery from another retry. */
-	answers = $state(0);
+	/** Counts the pages of operations received, so a view can tell a recovery from a retry. */
+	pages = $state(0);
 
 	private ws: WebSocket | null = null;
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -215,7 +215,6 @@ class IndexerFeed {
 				return;
 			}
 			this.pollFailures = 0;
-			this.answers += 1;
 			this.startStatsRefresh(); // REST is alive — restart stats if stopped.
 			const body: { data: UserOperation[] } = await res.json();
 			if (seq >= this.pageFloor) this.applyLatest(body.data, seq);
@@ -246,7 +245,6 @@ class IndexerFeed {
 			const res = await fetch(`${indexerUrl()}/api/operations?limit=50`, { signal });
 			if (!res.ok) return null;
 			const body: { data: UserOperation[] } = await res.json();
-			this.answers += 1;
 			return body.data;
 		} catch {
 			return null;
@@ -299,6 +297,7 @@ class IndexerFeed {
 		for (const op of page) {
 			this.addOperation(op);
 		}
+		this.pages += 1;
 	}
 
 	// --- stats ---
@@ -327,7 +326,6 @@ class IndexerFeed {
 			}
 			this.statsFailures = 0;
 			this.stats = (await res.json()) as IndexerStats;
-			this.answers += 1;
 		} catch {
 			// Ignore AbortError from disconnect(); track real failures.
 			if (!signal?.aborted) {

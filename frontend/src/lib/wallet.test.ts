@@ -17,8 +17,8 @@ function extension(name: string, account: string, answers: Answers = {}) {
 	const calls: string[] = [];
 	const state = { account, chain: SEPOLIA };
 	const defaults: Answers = {
-		eth_requestAccounts: () => [state.account],
-		eth_accounts: () => [state.account],
+		eth_requestAccounts: () => (state.account ? [state.account] : []),
+		eth_accounts: () => (state.account ? [state.account] : []),
 		eth_chainId: () => state.chain,
 		wallet_switchEthereumChain: () => ((state.chain = SEPOLIA), null),
 		wallet_requestPermissions: () => [],
@@ -28,14 +28,21 @@ function extension(name: string, account: string, answers: Answers = {}) {
 		on: events.on.bind(events),
 		removeListener: events.removeListener.bind(events),
 		async request({ method, params }: { method: string; params?: unknown }) {
-			calls.push(method);
+			const held = calls.push(method) === pause.at;
 			const answer = answers[method] ?? defaults[method];
-			if (!answer) throw Object.assign(new Error(`${method} is not supported`), { code: 4200 });
-			return answer(params);
+			try {
+				if (!answer) throw Object.assign(new Error(`${method} is not supported`), { code: 4200 });
+				return await answer(params);
+			} finally {
+				// The answer is settled by now, and goes stale while it waits here.
+				if (held) await new Promise<void>((resolve) => (pause.release = resolve));
+			}
 		}
 	} as unknown as EIP1193Provider;
+	/** Makes the extension sit on its answer to one request, counted from 1. */
+	const pause = { at: 0, release: () => {} };
 	const wallet: InstalledWallet = { id: name, name, icon: null, provider };
-	return { wallet, provider, calls, state, events };
+	return { wallet, provider, calls, state, events, pause };
 }
 
 const rejects = (code: number, message: string) => () => {
@@ -133,58 +140,98 @@ describe('using the picked wallet', () => {
 		expect(rabby.calls.at(-1)).toBe('personal_sign');
 	});
 
-	it('drops the answer of a wallet the visitor gave up on', async () => {
-		let approve = (_: string[]) => {};
-		const slow = extension('Slow', ALICE, {
-			eth_requestAccounts: () => new Promise((resolve) => (approve = resolve))
+	/** Everything the page can ask of an extension, from one that lacks Sepolia. */
+	const tasks = {
+		connect: (metamask: InstalledWallet) => wallet.connect(metamask),
+		switchNetwork: () => wallet.switchNetwork(),
+		changeAccount: () => wallet.changeAccount()
+	};
+	async function prepare(task: keyof typeof tasks) {
+		const metamask = extension('MetaMask', ALICE, {
+			wallet_switchEthereumChain: rejects(4902, 'Unknown chain.'),
+			wallet_addEthereumChain: () => ((metamask.state.chain = SEPOLIA), null)
 		});
-		const first = wallet.connect(slow.wallet);
-		expect(wallet.pending?.name).toBe('Slow');
-		await wallet.connect(extension('Rabby', BOB).wallet);
-		approve([ALICE]);
-		await first;
-		expect(wallet).toMatchObject({ address: BOB, pending: null });
-		expect(wallet.selected?.name).toBe('Rabby');
-	});
+		if (task !== 'connect') await wallet.connect(metamask.wallet);
+		if (task !== 'changeAccount') metamask.state.chain = '0x1';
+		return { metamask, before: metamask.calls.length };
+	}
+	const waits: [keyof typeof tasks, number][] = [
+		...[1, 2, 3, 4, 5, 6].map((n) => ['connect', n] as [keyof typeof tasks, number]),
+		...[1, 2, 3, 4].map((n) => ['switchNetwork', n] as [keyof typeof tasks, number]),
+		...[1, 2].map((n) => ['changeAccount', n] as [keyof typeof tasks, number])
+	];
 
-	it('asks nothing more of a wallet the visitor left halfway', async () => {
-		let answer = (_: string) => {};
-		const slow = extension('Slow', ALICE, {
-			eth_chainId: () => new Promise((resolve) => (answer = resolve))
-		});
-		const first = wallet.connect(slow.wallet);
-		await vi.waitFor(() => expect(slow.calls).toContain('eth_chainId'));
-		await wallet.connect(extension('Rabby', BOB).wallet);
-		answer('0x1');
-		await first;
-		expect(slow.calls).toEqual(['eth_requestAccounts', 'eth_chainId']);
-		expect(wallet.selected?.name).toBe('Rabby');
-	});
+	it.each(waits)(
+		'asks a wallet nothing more once it is left, in %s at wait %i',
+		async (task, at) => {
+			const { metamask, before } = await prepare(task);
+			metamask.pause.at = before + at;
+			const run = tasks[task](metamask.wallet);
+			await vi.waitFor(() => expect(metamask.calls).toHaveLength(before + at));
 
-	it('does not ask a wallet the visitor left to add the network', async () => {
-		let refuse = (_: unknown) => {};
-		const slow = extension('Slow', ALICE, {
-			wallet_switchEthereumChain: () => new Promise((_, reject) => (refuse = reject))
-		});
-		slow.state.chain = '0x1';
-		const first = wallet.connect(slow.wallet);
-		await vi.waitFor(() => expect(slow.calls).toContain('wallet_switchEthereumChain'));
-		await wallet.connect(extension('Rabby', BOB).wallet);
-		refuse({ code: 4902 });
-		await first;
-		expect(slow.calls.at(-1)).toBe('wallet_switchEthereumChain');
-		expect(wallet.selected?.name).toBe('Rabby');
-	});
+			wallet.disconnect();
+			await wallet.connect(extension('Rabby', BOB).wallet);
+			metamask.pause.release();
+			await run;
+			metamask.events.emit('accountsChanged', [ALICE]);
+			metamask.events.emit('chainChanged', '0x1');
+			expect(metamask.calls).toHaveLength(before + at);
+			expect(wallet).toMatchObject({
+				address: BOB,
+				correctChain: true,
+				error: null,
+				pending: null
+			});
+			expect(wallet.selected?.name).toBe('Rabby');
+		}
+	);
 
-	it('does not connect when the wallet takes its accounts back', async () => {
-		const metamask = extension('MetaMask', ALICE, { eth_accounts: () => [] });
-		metamask.state.chain = '0x1';
-		await wallet.connect(metamask.wallet);
-		expect(wallet).toMatchObject({
-			connected: false,
-			error: 'No account selected.',
-			pending: null
-		});
+	it.each(waits)(
+		'believes a reported account over an older answer, in %s at wait %i',
+		async (task, at) => {
+			const { metamask, before } = await prepare(task);
+			metamask.pause.at = before + at;
+			const run = tasks[task](metamask.wallet);
+			await vi.waitFor(() => expect(metamask.calls).toHaveLength(before + at));
+
+			metamask.state.account = BOB;
+			metamask.events.emit('accountsChanged', [BOB]);
+			metamask.pause.release();
+			await run;
+			expect(wallet).toMatchObject({ address: BOB, error: null, pending: null });
+			expect(wallet.client?.account.address).toBe(BOB);
+		}
+	);
+
+	it.each(['connect', 'changeAccount'] as const)(
+		'ends with no wallet when %s finds no account',
+		async (task) => {
+			const { metamask } = await prepare(task);
+			metamask.state.account = '';
+			await tasks[task](metamask.wallet);
+			expect(wallet).toMatchObject({ connected: false, selected: null, pending: null });
+		}
+	);
+
+	it.each([
+		['connect', 'eth_requestAccounts'],
+		['switchNetwork', 'wallet_switchEthereumChain'],
+		['changeAccount', 'wallet_requestPermissions']
+	] as const)('ignores a late refusal of %s from a wallet already left', async (task, method) => {
+		const answers: Answers = {};
+		const metamask = extension('MetaMask', ALICE, answers);
+		if (task !== 'connect') await wallet.connect(metamask.wallet);
+		if (task === 'switchNetwork') metamask.state.chain = '0x1';
+		answers[method] = rejects(4200, 'Refused.');
+		metamask.pause.at = metamask.calls.length + (task === 'switchNetwork' ? 2 : 1);
+		const run = tasks[task](metamask.wallet);
+		await vi.waitFor(() => expect(metamask.calls).toHaveLength(metamask.pause.at));
+
+		wallet.disconnect();
+		await wallet.connect(extension('Rabby', BOB).wallet);
+		metamask.pause.release();
+		await run;
+		expect(wallet).toMatchObject({ address: BOB, error: null, pending: null });
 	});
 
 	it('lets a second click on the same wallet wait for the first', async () => {
@@ -209,20 +256,6 @@ describe('using the picked wallet', () => {
 		});
 		metamask.state.chain = '0x1';
 		await wallet.connect(metamask.wallet);
-		expect(wallet.address).toBe(BOB);
-	});
-
-	it('believes an account change over an older answer', async () => {
-		let answer = (_: string[]) => {};
-		const metamask = extension('MetaMask', ALICE, {
-			eth_accounts: () => new Promise((resolve) => (answer = resolve))
-		});
-		await wallet.connect(metamask.wallet);
-		const change = wallet.changeAccount();
-		await vi.waitFor(() => expect(metamask.calls).toContain('eth_accounts'));
-		metamask.events.emit('accountsChanged', [BOB]);
-		answer([ALICE]);
-		await change;
 		expect(wallet.address).toBe(BOB);
 	});
 
@@ -270,13 +303,18 @@ describe('using the picked wallet', () => {
 			wallet_switchEthereumChain: rejects(4001, 'User rejected.')
 		});
 		await wallet.connect(metamask.wallet);
+		metamask.state.chain = '0x1';
 		metamask.events.emit('chainChanged', '0x1');
-		await vi.waitFor(() => expect(wallet.error).toContain('switch to the Sepolia'));
+		await vi.waitFor(() => expect(wallet.error ?? '').toContain('switch to the Sepolia'));
 		expect(wallet).toMatchObject({ correctChain: false, chainName: 'Chain 1', address: ALICE });
 
 		// Declining again from the page's own button keeps the wallet connected.
-		metamask.state.chain = '0x1';
-		await wallet.connect(metamask.wallet);
-		expect(wallet).toMatchObject({ connected: true, correctChain: false, error: 'User rejected.' });
+		await wallet.switchNetwork();
+		expect(wallet).toMatchObject({ connected: true, correctChain: false });
+		expect(wallet.error).toContain('switch to the Sepolia');
+
+		metamask.state.chain = SEPOLIA;
+		metamask.events.emit('chainChanged', SEPOLIA);
+		expect(wallet).toMatchObject({ correctChain: true, error: null });
 	});
 });
