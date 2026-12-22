@@ -19,6 +19,8 @@ class AccountState {
 	/** Compute the counterfactual address and check if already deployed. */
 	async load(ownerAddress: `0x${string}`) {
 		const id = ++this.loadId;
+		// A deployment still under way belongs to the previous owner's account.
+		++this.deployId;
 
 		this.error = null;
 		this.deploying = false;

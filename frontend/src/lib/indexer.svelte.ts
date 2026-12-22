@@ -63,6 +63,8 @@ class IndexerFeed {
 	operations = $state<UserOperation[]>([]);
 	stats = $state<IndexerStats | null>(null);
 	status = $state<FeedStatus>('disconnected');
+	/** Counts the pages of operations received, so a view can tell a recovery from a retry. */
+	pages = $state(0);
 
 	private ws: WebSocket | null = null;
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -295,6 +297,7 @@ class IndexerFeed {
 		for (const op of page) {
 			this.addOperation(op);
 		}
+		this.pages += 1;
 	}
 
 	// --- stats ---

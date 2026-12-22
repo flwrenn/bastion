@@ -201,7 +201,7 @@ func (s *Service) runHeadSubscriptionLoop(ctx context.Context, wakeCh chan<- str
 			return
 		}
 
-		connectCtx, cancelConnect := context.WithTimeout(ctx, s.subscriptionConnectTimeout())
+		connectCtx, cancelConnect := context.WithTimeout(ctx, s.subscriptionTimeout())
 		subscription, err := s.newHeadSubscription(connectCtx)
 		cancelConnect()
 		if err != nil {
@@ -239,7 +239,9 @@ func (s *Service) runHeadSubscriptionLoop(ctx context.Context, wakeCh chan<- str
 	}
 }
 
-func (s *Service) subscriptionConnectTimeout() time.Duration {
+// subscriptionTimeout bounds each wait on the WebSocket endpoint: for the
+// connection to open, and for a pong. It is also the time between pings.
+func (s *Service) subscriptionTimeout() time.Duration {
 	if s.cfg.RequestTimeout <= 0 {
 		return defaultRequestTimeout
 	}
@@ -311,14 +313,37 @@ func (s *Service) newHeadSubscription(ctx context.Context) (headSubscription, er
 }
 
 func (s *Service) consumeHeadSubscription(ctx context.Context, subscription headSubscription, wakeCh chan<- struct{}) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go s.pingHeadSubscription(ctx, cancel, subscription)
+
 	for {
 		if err := subscription.Next(ctx); err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				return cause
+			}
 			return err
 		}
 
 		select {
 		case wakeCh <- struct{}{}:
 		default:
+		}
+	}
+}
+
+// pingHeadSubscription cancels ctx once the peer stops answering pings. A
+// plain read deadline would not do: a chain that produces no block for a while
+// looks the same as a dead connection.
+func (s *Service) pingHeadSubscription(ctx context.Context, cancel context.CancelCauseFunc, subscription headSubscription) {
+	timeout := s.subscriptionTimeout()
+	for sleepContext(ctx, timeout) {
+		pingCtx, stop := context.WithTimeout(ctx, timeout)
+		err := subscription.Ping(pingCtx)
+		stop()
+		if err != nil {
+			cancel(err)
+			return
 		}
 	}
 }

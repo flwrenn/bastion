@@ -4,9 +4,11 @@
 	import { CounterAbi } from '$lib/contracts/Counter';
 	import { counterAddress } from '$lib/config';
 	import { sendUserOp } from '$lib/userOp';
-	import { etherscanTx, truncateHex } from '$lib/explorer';
+	import { secondary } from './controls';
+	import OperationResult from './OperationResult.svelte';
+	import SendButton from './SendButton.svelte';
 
-	let { accountAddress }: { accountAddress: `0x${string}` } = $props();
+	let { accountAddress, canSend }: { accountAddress: `0x${string}`; canSend: boolean } = $props();
 
 	let count = $state<bigint | null>(null);
 	let loading = $state(false);
@@ -80,67 +82,39 @@
 	});
 </script>
 
-<div class="rounded-lg border border-zinc-800 bg-zinc-800/50 p-6">
-	<h3 class="text-lg font-semibold">Counter</h3>
+<section class="p-5 sm:p-8">
+	<h3 class="text-xl">Counter</h3>
+	<p class="mt-1 text-soft">
+		The contract keeps one number for each caller. This one belongs to your account.
+	</p>
 
-	<dl class="mt-4 space-y-3">
-		<div class="flex justify-between">
-			<dt class="text-zinc-400">Count</dt>
-			<dd class="font-mono text-sm">
-				{#if loading && count === null}
-					<span class="text-zinc-500">Loading…</span>
-				{:else if count !== null}
-					{count.toString()}
-				{:else}
-					<span class="text-zinc-500">—</span>
-				{/if}
-			</dd>
-		</div>
+	<dl class="mt-5">
+		<dt class="text-sm text-mute">Count</dt>
+		<dd class="text-4xl leading-tight font-bold tracking-[-0.03em]">
+			{#if count !== null}
+				{count.toString()}
+			{:else if loading}
+				<span class="text-lg font-medium tracking-normal text-mute">Loading…</span>
+			{:else}
+				<span class="text-mute">—</span>
+			{/if}
+		</dd>
 	</dl>
 
-	{#if lastUserOpHash || lastTxHash}
-		<div class="mt-3 space-y-1 text-xs text-zinc-500">
-			{#if lastUserOpHash}
-				<p>
-					UserOp:
-					<a
-						href="https://jiffyscan.xyz/userOpHash/{lastUserOpHash}?network=sepolia"
-						target="_blank"
-						rel="noopener noreferrer"
-						class="text-indigo-400 hover:text-indigo-300"
-					>
-						{truncateHex(lastUserOpHash)}
-					</a>
-				</p>
-			{/if}
-			{#if lastTxHash}
-				<p>
-					Tx:
-					<!-- eslint-disable svelte/no-navigation-without-resolve -- external Etherscan URL, not app navigation -->
-					<a
-						href={etherscanTx(lastTxHash)}
-						target="_blank"
-						rel="noopener noreferrer"
-						class="text-indigo-400 hover:text-indigo-300"
-					>
-						{truncateHex(lastTxHash)}
-					</a>
-					<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				</p>
-			{/if}
-		</div>
-	{/if}
-
-	{#if error}
-		<p class="mt-3 text-sm text-red-400">{error}</p>
-	{/if}
-
-	<button
-		type="button"
-		onclick={increment}
-		disabled={sending}
-		class="mt-4 w-full cursor-pointer rounded bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-	>
-		{sending ? 'Sending UserOp…' : 'Increment'}
-	</button>
-</div>
+	<div class="mt-5">
+		<SendButton {canSend} {sending} onclick={increment}>Increment</SendButton>
+		{#if count === null && error && !loading}
+			<button type="button" class="{secondary} mt-2 w-full sm:mt-0 sm:w-auto" onclick={loadCount}>
+				Read the count again
+			</button>
+		{/if}
+	</div>
+	<OperationResult
+		waiting={sending
+			? 'Sign the request in your wallet. Then a Sepolia block has to include it.'
+			: null}
+		{error}
+		userOpHash={lastUserOpHash}
+		txHash={lastTxHash}
+	/>
+</section>

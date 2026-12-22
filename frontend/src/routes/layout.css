@@ -1,1 +1,58 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/figtree/wght.css';
+
+/*
+ * One light surface and one saturated one. Cobalt belongs to the message under
+ * inspection; yellow only ever marks what an attacker changed.
+ */
+@theme {
+	--color-paper: #f4f6fb;
+	--color-ink: #132243;
+	--color-soft: #40516f;
+	--color-mute: #52627d;
+	--color-line: #cfd7e5;
+	--color-cobalt: #2145c5;
+	--color-cobalt-deep: #102b92;
+	--color-cobalt-wash: #e5ecff;
+	--color-change: #ffe174;
+	--color-bad: #a83220;
+	--color-bad-wash: #ffe5dd;
+	--color-ok: #00684f;
+	--color-ok-wash: #d7f6eb;
+	--color-warn: #7a4b00;
+	--color-warn-wash: #fff0c9;
+
+	--font-sans: 'Figtree Variable', 'Avenir Next', 'Segoe UI', Arial, sans-serif;
+	--font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+@layer base {
+	html {
+		color: var(--color-ink);
+		background: var(--color-paper);
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		-webkit-font-smoothing: antialiased;
+	}
+
+	h1,
+	h2,
+	h3 {
+		font-weight: 700;
+		letter-spacing: -0.035em;
+		text-wrap: balance;
+	}
+
+	button {
+		cursor: pointer;
+	}
+
+	button:disabled {
+		cursor: not-allowed;
+	}
+
+	:focus-visible {
+		outline: 3px solid var(--color-cobalt);
+		outline-offset: 3px;
+	}
+}
