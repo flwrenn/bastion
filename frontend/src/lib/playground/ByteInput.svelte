@@ -77,11 +77,11 @@
 		keys[event.key]();
 	}
 
-	/** An address or a selector pasted here fills the bytes from this one on. */
+	/** Pasted bytes, such as an address, fill the message from here on. Other text does nothing. */
 	function onpaste(event: ClipboardEvent) {
-		const text = event.clipboardData?.getData('text').trim().replace(/^0x/i, '') ?? '';
-		if (!/^(?:[0-9a-f]{2}){2,}$/i.test(text)) return;
 		event.preventDefault();
+		const text = event.clipboardData?.getData('text').trim().replace(/^0x/i, '') ?? '';
+		if (!/^(?:[0-9a-f]{2})+$/i.test(text)) return;
 		half = '';
 		onwrite(at, `0x${text}`);
 	}

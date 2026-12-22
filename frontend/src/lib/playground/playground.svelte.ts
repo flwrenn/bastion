@@ -1,6 +1,6 @@
 import { prefersReducedMotion } from 'svelte/motion';
 import type { Hex } from 'viem';
-import { describe, type KeyStatus, type KnownAttempt } from './attempts';
+import { describe, type AttemptId, type KeyStatus, type KnownAttempt } from './attempts';
 import { grow, overwrite } from './draft';
 import { isLink, readLink, toLink } from './link';
 import { readMessage } from './message';
@@ -47,8 +47,8 @@ export class Playground {
 	/** `idle` until the contracts are loaded into the page. */
 	status = $state<'idle' | 'ready' | 'busy' | 'failed'>('idle');
 
-	/** The message being written, or null when none is. */
-	draft = $state.raw<string[] | null>(null);
+	/** The message being written and the attempt it began as, or null when none is. */
+	draft = $state.raw<{ bytes: string[]; from: AttemptId } | null>(null);
 	/** True after opening a link that does not hold a whole message. */
 	badLink = $state(false);
 
@@ -56,7 +56,7 @@ export class Playground {
 	/** What the draft would say, were it sent now. */
 	draftMessage = $derived.by(() => {
 		if (!this.draft) return null;
-		const callData = `0x${this.draft.join('')}` as const;
+		const callData = `0x${this.draft.bytes.join('')}` as const;
 		const run = { attempt: 'custom', key: this.keyStatus, callData } as const;
 		return readMessage(run, this.allowedCall, this.contracts);
 	});
@@ -93,17 +93,17 @@ export class Playground {
 	/** Start writing a message from the one on show. */
 	edit(): void {
 		this.skip();
-		this.draft ??= this.message.bytes;
+		this.draft ??= { bytes: this.message.bytes, from: this.run.attempt };
 	}
 
 	/** Overwrite bytes of the draft from a position on. */
 	write(at: number, hex: Hex): void {
-		if (this.draft) this.draft = overwrite(this.draft, at, hex);
+		if (this.draft) this.draft = { ...this.draft, bytes: overwrite(this.draft.bytes, at, hex) };
 	}
 
 	/** Make room at the end of the draft. */
 	growDraft(): void {
-		if (this.draft) this.draft = grow(this.draft);
+		if (this.draft) this.draft = { ...this.draft, bytes: grow(this.draft.bytes) };
 	}
 
 	discardDraft(): void {
@@ -111,7 +111,7 @@ export class Playground {
 	}
 
 	sendDraft(): Promise<void> {
-		const callData = `0x${(this.draft ?? this.message.bytes).join('')}` as const;
+		const callData = `0x${(this.draft ?? this.message).bytes.join('')}` as const;
 		return this.#visit((world) =>
 			this.#send(world, { attempt: world.identify(callData), callData })
 		);
@@ -189,18 +189,22 @@ export class Playground {
 		clearTimeout(this.#timer);
 	}
 
-	/** Owner actions are followed by the allowed call, which shows what they changed. */
+	/**
+	 * Owner actions are followed by the allowed call, which shows what they changed. A
+	 * message being written stays, to be tried against the key as it then is.
+	 */
 	#asOwner(action: (world: World) => Promise<void>): Promise<void> {
 		return this.#visit(async (world) => {
 			await action(world);
 			await this.#send(world, 'addOne');
-		});
+		}, this.draft);
 	}
 
 	async #send(world: World, message: Parameters<World['attempt']>[0]): Promise<void> {
 		this.run = await world.attempt(message);
 		this.sent += 1;
-		this.replay();
+		if (this.draft) this.skip();
+		else this.replay();
 	}
 
 	async #setRemoved(world: World, removed: number[]): Promise<void> {
@@ -209,9 +213,12 @@ export class Playground {
 	}
 
 	/** Something the visitor did, as opposed to the page loading. */
-	#visit(action: (world: World) => Promise<void>): Promise<void> {
+	#visit(
+		action: (world: World) => Promise<void>,
+		draft: Playground['draft'] = null
+	): Promise<void> {
 		this.waiting = !this.live;
-		this.draft = null;
+		this.draft = draft;
 		this.badLink = false;
 		return this.#act(action);
 	}

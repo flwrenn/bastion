@@ -119,13 +119,13 @@
 		>
 			{writing ? 'Write your own attack' : step === null ? verdict.title : CHECKS[step].name}
 		</h2>
-		{#if writing}
+		{#if playground.draft}
 			<p class="reason">
 				Type over any byte, or select a part and pick a value for it. Can you make this key do
 				anything but add one?
 			</p>
 			<div class="detail">
-				<span>Starting from “{labelOf(run.attempt)}”</span>
+				<span>Starting from “{labelOf(playground.draft.from)}”</span>
 				<button type="button" class="quiet" onclick={() => press(() => playground.discardDraft())}
 					>Discard</button
 				>

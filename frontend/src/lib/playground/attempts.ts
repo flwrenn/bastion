@@ -198,6 +198,6 @@ function whatItDid({ damage, counter, counterBefore }: Result): string {
 	return `The app moved the counter from ${showCount(counterBefore)} to ${showCount(counter)}.`;
 }
 
-/** A counter can hold 78 digits, which no layout does. */
+/** A counter can hold 78 digits, which no layout does. A shortened one says so. */
 export const showCount = (count: number) =>
-	count < 1e9 ? String(count) : count.toExponential(1).replace('e+', 'e');
+	count < 1e12 ? String(count) : `≈${count.toExponential(1).replace('e+', 'e')}`;
