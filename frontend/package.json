@@ -10,6 +10,7 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"test": "vitest run",
 		"lint": "prettier --check . && eslint .",
 		"format": "prettier --write ."
 	},
@@ -33,9 +34,13 @@
 		"tailwindcss": "^4.3.5",
 		"typescript": "^5.9.3",
 		"typescript-eslint": "^8.75.0",
-		"vite": "^7.3.8"
+		"vite": "^7.3.8",
+		"vitest": "^5.1.2"
 	},
 	"dependencies": {
+		"@ethereumjs/common": "^10.2.0",
+		"@ethereumjs/evm": "^10.2.0",
+		"@ethereumjs/util": "^10.2.0",
 		"permissionless": "^0.3.7",
 		"viem": "^2.58.10"
 	}
