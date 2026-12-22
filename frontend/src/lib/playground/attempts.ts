@@ -97,6 +97,10 @@ const UNKNOWN_KEY: Record<Exclude<KeyStatus, 'expired'>, string> = {
 	replaced: 'The account has a new owner. Every key the previous owner gave out stopped at once.'
 };
 
+/** Whether the account has an entry for the key that signed. An expired key keeps its entry. */
+export const isOnRecord = ({ attempt, key }: Pick<Result, 'attempt' | 'key'>) =>
+	attempt !== 'stranger' && key !== 'revoked' && key !== 'replaced';
+
 export type Verdict = {
 	/** `breached` is an attack that worked because its check was removed. */
 	state: 'allowed' | 'blocked' | 'breached' | 'failed';

@@ -6,7 +6,7 @@ import { World, type Run } from './world';
 
 /** What the visitor sees along the route of a real run. */
 function walk(world: World, run: Run) {
-	const message = readMessage(run.callData, world.allowedCall, world.chain.contracts);
+	const message = readMessage(run, world.allowedCall, world.chain.contracts);
 	const route = routeOf(run);
 	const stops = STOPS.map((stop, i) => ({ label: stop.label, state: stateAt(route, i) }));
 	return {

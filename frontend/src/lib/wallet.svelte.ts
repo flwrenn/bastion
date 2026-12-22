@@ -57,9 +57,10 @@ export class WalletState {
 
 		await this.#waitFor(connection, async () => {
 			if (await connection.requestAccount()) {
-				if (!(await connection.moveToSepolia())) throw new Error(WRONG_NETWORK);
+				await connection.moveToSepolia();
 				// The visitor may have changed account while the network prompt was open.
 				await connection.readAccount();
+				if (connection.chainId.value !== sepolia.id) throw new Error(WRONG_NETWORK);
 			}
 			if (!connection.account.value) throw new Error('No account selected.');
 			this.selected = wallet;

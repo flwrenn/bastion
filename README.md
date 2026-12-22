@@ -4,7 +4,9 @@
 
 Bastion is an Ethereum smart account that can lend an app a limited key. The key can call one function on one contract until a set time, and the owner can revoke it earlier.
 
-[![The playground after a blocked attack. The message the app signed is split into labelled bytes, beside the line of Solidity that refused it.](docs/playground.png)](#try-it)
+[![The playground after a blocked attack. The message the app signed is split into labelled bytes, beside the line of Solidity that refused it.](docs/playground.png)](https://flwrenn.github.io/bastion/)
+
+**[Open the playground](https://flwrenn.github.io/bastion/)**
 
 The home page is a playground where you attack the account. It runs this repository's compiled contracts in your browser, behind the EntryPoint v0.7 bytecode that is deployed on Sepolia. It needs no wallet, RPC endpoint, or API key.
 
@@ -16,7 +18,9 @@ Behind the playground are a Solidity account and factory, and a Go service that 
 
 ## Try it
 
-You need [Foundry](https://getfoundry.sh/), [Node.js](https://nodejs.org/) 22 (22.13 or later) or 24, [pnpm](https://pnpm.io/) 9.15 or later, and [`jq`](https://jqlang.org/).
+[Open the playground](https://flwrenn.github.io/bastion/), click **Hide a call**, then **Remove this check and try again**.
+
+To run it yourself, you need [Foundry](https://getfoundry.sh/), [Node.js](https://nodejs.org/) 22 (22.13 or later) or 24, [pnpm](https://pnpm.io/) 9.15 or later, and [`jq`](https://jqlang.org/).
 
 ```sh
 git clone --recurse-submodules https://github.com/flwrenn/bastion.git
@@ -24,8 +28,6 @@ cd bastion
 (cd frontend && pnpm install)
 make frontend-dev   # Compiles the contracts, then serves http://localhost:5173
 ```
-
-Click **Hide a call**, then **Remove this check and try again**.
 
 To run the Sepolia pages and the indexer as well, follow [Quick Start](#quick-start).
 
@@ -177,6 +179,8 @@ pnpm dev          # Dev server on http://localhost:5173
 - `BASE_PATH`: the path the site is served under, such as `/bastion`. Leave it unset for a domain root.
 - `SITE_ORIGIN`: the origin of the site, such as `https://example.com`. Set it to give shared links a preview image.
 - `PUBLIC_PIMLICO_API_KEY` and `PUBLIC_INDEXER_URL`: only the pages under `/sepolia` use them. Every visitor can read both, so restrict the Pimlico key to your domain.
+
+[`pages.yml`](.github/workflows/pages.yml) publishes `main` to [GitHub Pages](https://flwrenn.github.io/bastion/). That build has no Pimlico key and no indexer, so its `/sepolia` pages can connect a wallet and read accounts, but cannot send an operation or show the feed.
 
 ### Indexer
 

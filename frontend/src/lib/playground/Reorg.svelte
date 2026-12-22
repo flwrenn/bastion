@@ -122,7 +122,8 @@
 		</div>
 		<!-- One button for every step, so focus stays put while its label changes. -->
 		<button type="button" onclick={() => scene.act()}>{scene.button}</button>
-		{#if playground.status === 'failed'}
+		<!-- With a history on show, the button only moves the staged chain along. -->
+		{#if playground.status === 'failed' && !history}
 			<p class="failure">Nothing ran. Reload the page to try again.</p>
 		{/if}
 		<p class="note">
