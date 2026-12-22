@@ -1,7 +1,7 @@
 .PHONY: forge-build forge-test forge-deploy forge-deploy-dry chain \
        export-abis export-addresses dev build test lint \
        indexer-build indexer-test indexer-dev \
-       frontend-dev frontend-build frontend-lint \
+       frontend-dev frontend-build frontend-lint frontend-test \
        db-up db-down db-logs
 
 # Forge runs from contracts/, so it never sees the root .env on its own.
@@ -64,6 +64,9 @@ frontend-build: export-abis
 frontend-lint:
 	cd frontend && pnpm lint
 
+frontend-test: export-abis
+	cd frontend && pnpm test
+
 # ── ABI bridge ───────────────────────────────────────────────
 export-abis: forge-build
 	./scripts/export-abis.sh
@@ -77,6 +80,6 @@ dev:
 
 build: forge-build indexer-build frontend-build
 
-test: forge-test indexer-test
+test: forge-test indexer-test frontend-test
 
 lint: frontend-lint
