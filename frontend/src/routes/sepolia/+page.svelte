@@ -39,6 +39,20 @@
 
 	onMount(() => installedWallets.watch());
 
+	let panel: HTMLDivElement;
+	let opened = false;
+
+	/** A wallet button goes away once it has worked. Its keyboard focus moves to the new heading. */
+	$effect(() => {
+		void [wallet.connected, wallet.correctChain];
+		const heading = panel.querySelector('h2');
+		if (opened && heading && document.activeElement === document.body) {
+			heading.tabIndex = -1;
+			heading.focus({ preventScroll: true });
+		}
+		opened = true;
+	});
+
 	// ── Account state ───────────────────────────────────────────────────
 
 	/** The account's code has not been read yet, so "not deployed" would be a guess. */
@@ -101,7 +115,7 @@
 	</div>
 {/if}
 
-<div class="{surface} grid lg:grid-cols-[minmax(0,1.73fr)_minmax(0,1fr)]">
+<div class="{surface} grid lg:grid-cols-[minmax(0,1.73fr)_minmax(0,1fr)]" bind:this={panel}>
 	<div class="min-w-0">
 		{#if wallet.connected}
 			<section

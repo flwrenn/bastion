@@ -130,7 +130,7 @@ export function readMessage(
 			span: VALUE,
 			reading: value ? `${value} wei` : 'No ETH',
 			note: value
-				? 'One wei is the smallest amount of ETH. Temporary keys may not send any.'
+				? 'One wei is the smallest amount of ETH. The contract’s check wants zero.'
 				: 'Zero, so the app sends no money.',
 			check: 3,
 			shown: [VALUE[1] - 1]
@@ -141,7 +141,7 @@ export function readMessage(
 			label: 'Offset',
 			span: OFFSET,
 			reading: `Go to ${start}`,
-			note: `Counted from byte ${FUNCTION[1]}, this says the inner call starts at byte ${start}. The account insists on byte ${LENGTH[0]}.`,
+			note: `Counted from byte ${FUNCTION[1]}, this says the inner call starts at byte ${start}. The contract’s check wants byte ${LENGTH[0]}.`,
 			check: 4,
 			shown: [OFFSET[1] - 1]
 		},

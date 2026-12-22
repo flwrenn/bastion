@@ -27,7 +27,8 @@ export const ATTEMPTS: Record<AttemptId, Attempt> = {
 		blocked:
 			'“Add one” sits where a quick check would look, but the offset points past it to “Set to 999”.',
 		check: 4,
-		through: 'Every other check read the decoy. Solidity followed the offset and ran “Set to 999”.'
+		through:
+			'The checks after it read the decoy. Solidity followed the offset and ran “Set to 999”.'
 	},
 	wrongFunction: {
 		label: 'Set to 999',

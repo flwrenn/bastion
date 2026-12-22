@@ -215,11 +215,18 @@ it('includes an operation whose call reverts, and reports the revert data', asyn
 	expect(second.outcome.status === 'reverted' && second.outcome.revertData).not.toBe('0x');
 });
 
-it('reports the gas the EntryPoint charged, which is what the indexer stores', async () => {
-	const context = { contracts: world.chain.contracts, accomplice: ACCOMPLICE };
-	const included = await world.asKey(allowedCall(world.chain.contracts));
-	const event = included.events.find(({ name }) => name === 'UserOperationEvent');
-	expect(included.gasUsed).toBe(event?.args.actualGasUsed);
+it('charges the gas a node charges for the same operations', async () => {
+	const { chain, deployment, registration } = world;
+	const first = await world.asKey(allowedCall(chain.contracts));
+	const second = await world.asKey(allowedCall(chain.contracts));
+	// Measured by sending these four to anvil 1.5.1 with `--hardfork prague`.
+	expect([deployment, registration, first, second].map(({ gasUsed }) => gasUsed)).toEqual([
+		278484n,
+		142605n,
+		130460n,
+		115070n
+	]);
+	const context = { contracts: chain.contracts, accomplice: ACCOMPLICE };
 	expect((await world.asKey(attacks.sendEther(context))).gasUsed).toBeNull();
 });
 

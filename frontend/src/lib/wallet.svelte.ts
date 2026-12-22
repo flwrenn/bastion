@@ -58,30 +58,34 @@ export class WalletState {
 		// Asking twice makes some extensions refuse the second request, and the first still stands.
 		if (this.pending?.id === wallet.id) return;
 		const attempt = ++this.#attempt;
+		/** Checked after every answer, so a wallet the visitor left is asked nothing more. */
+		const current = () => attempt === this.#attempt;
 		const { provider } = wallet;
 		this.error = null;
 		this.pending = wallet;
 
 		try {
 			let [account] = await provider.request({ method: 'eth_requestAccounts' });
-			if (attempt !== this.#attempt) return;
+			if (!current()) return;
+			let ready = Boolean(account) && (await onSepolia(provider));
+			if (!current()) return;
+			if (account && !ready) {
+				await switchToSepolia(provider, current);
+				if (!current()) return;
+				ready = await onSepolia(provider);
+				if (!current()) return;
+				// The visitor may have changed account while the network prompt was open.
+				[account] = await provider.request({ method: 'eth_accounts' });
+				if (!current()) return;
+			}
 			if (!account) {
+				this.disconnect();
 				this.error = 'No account selected.';
 				return;
 			}
-
-			const ready = await onSepolia(provider);
-			if (attempt !== this.#attempt) return;
 			if (!ready) {
-				await switchToSepolia(provider);
-				const switched = await onSepolia(provider);
-				// The visitor may have changed account while the network prompt was open.
-				[account = account] = await provider.request({ method: 'eth_accounts' });
-				if (attempt !== this.#attempt) return;
-				if (!switched) {
-					this.error = WRONG_NETWORK;
-					return;
-				}
+				this.error = WRONG_NETWORK;
+				return;
 			}
 
 			this.unlisten();
@@ -90,12 +94,12 @@ export class WalletState {
 			this.use(account);
 			this.listen();
 		} catch (e) {
-			if (attempt !== this.#attempt) return;
+			if (!current()) return;
 			// Declining to change network is no reason to drop a wallet that is connected.
 			if (!this.connected) this.disconnect();
 			this.error = messageOf(e, 'Failed to connect wallet');
 		} finally {
-			if (attempt === this.#attempt) this.pending = null;
+			if (current()) this.pending = null;
 		}
 	}
 
@@ -163,7 +167,7 @@ export class WalletState {
 		}
 		let switched = false;
 		try {
-			await switchToSepolia(provider);
+			await switchToSepolia(provider, () => this.selected?.provider === provider);
 			switched = await onSepolia(provider);
 		} catch {
 			// Declined, or the wallet cannot switch. Either way it is still on another network.
@@ -189,12 +193,13 @@ async function onSepolia(provider: EIP1193Provider): Promise<boolean> {
 	return Number(await provider.request({ method: 'eth_chainId' })) === SEPOLIA_CHAIN_ID;
 }
 
-async function switchToSepolia(provider: EIP1193Provider): Promise<void> {
+async function switchToSepolia(provider: EIP1193Provider, wanted: () => boolean): Promise<void> {
 	const chainId = numberToHex(SEPOLIA_CHAIN_ID);
 	try {
 		await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] });
 	} catch (e) {
 		if (codeOf(e) !== CHAIN_NOT_ADDED) throw e;
+		if (!wanted()) return;
 		await provider.request({
 			method: 'wallet_addEthereumChain',
 			params: [
