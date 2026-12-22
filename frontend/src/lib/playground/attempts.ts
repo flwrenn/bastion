@@ -93,7 +93,12 @@ const UNKNOWN_KEY: Record<Exclude<KeyStatus, 'expired'>, string> = {
 	replaced: 'The account has a new owner. Every key the previous owner gave out stopped at once.'
 };
 
-export type Verdict = { state: 'allowed' | 'blocked' | 'failed'; title: string; reason: string };
+export type Verdict = {
+	/** `breached` is an attack that worked because its check was removed. */
+	state: 'allowed' | 'blocked' | 'breached' | 'failed';
+	title: string;
+	reason: string;
+};
 
 export type Result = {
 	attempt: AttemptId;
@@ -108,7 +113,9 @@ export function describe({ attempt, outcome, refusedAt, key }: Result): Verdict 
 	const { blocked, check, through } = ATTEMPTS[attempt];
 	switch (outcome) {
 		case 'executed':
-			return { state: 'allowed', title: 'Allowed', reason: through };
+			return attempt === 'addOne'
+				? { state: 'allowed', title: 'Allowed', reason: through }
+				: { state: 'breached', title: 'It got through', reason: through };
 		case 'reverted':
 			return { state: 'failed', title: 'Let in, then failed', reason: through };
 		case 'refused-by-entry-point':
