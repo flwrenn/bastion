@@ -101,7 +101,7 @@
 
 <section class="strip" aria-label="The message the app signed">
 	<header>
-		<h2>The message <span class="size">{message.bytes.length} bytes</span></h2>
+		<h2>The app’s message <span class="size">{message.bytes.length} bytes</span></h2>
 		<button type="button" class="all" onclick={() => allBytes.open()}>All bytes</button>
 	</header>
 
