@@ -144,13 +144,13 @@ describe('any message a visitor writes', () => {
 
 	it.each([
 		['a stray byte beside the right contract', [], 4, '0x01', 'not exactly the address'],
-		['a length the message cannot hold', [], 131, '0xff', 'runs past the end'],
+		['a length the message cannot hold', [], 131, '0xff', 'more than the message has left'],
 		[
 			'another owner where a call has its target',
 			[1],
 			0,
 			concat([HAND_OVER, pad('0xac')]),
-			'target'
+			'The bytes that hold the target'
 		]
 	] as const)('is refused with a reason that fits %s', async (_, removed, at, hex, reason) => {
 		const world = await World.create();
