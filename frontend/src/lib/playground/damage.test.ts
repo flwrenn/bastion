@@ -2,6 +2,7 @@ import {
 	concat,
 	encodeFunctionData,
 	erc20Abi,
+	numberToHex,
 	pad,
 	parseEther,
 	size,
@@ -67,6 +68,29 @@ it.each(harm)('names and undoes %s', async (_, damage, write) => {
 	await without(world);
 	expect(await belongings(world)).toEqual(before);
 	expect((await world.attempt('addOne')).outcome).toBe('executed');
+});
+
+it('lets the counter go on from the highest number an attack can leave', async () => {
+	const world = await World.create();
+	const highest = pad(numberToHex(Number.MAX_SAFE_INTEGER));
+	const set = concat([toFunctionSelector('setNumber(uint256)'), highest]);
+	await without(world, 6);
+	const run = await own(world, call(world.chain.contracts.counter, set));
+	expect(run).toMatchObject({ counter: Number.MAX_SAFE_INTEGER, damage: null });
+
+	await without(world);
+	expect(await world.attempt('addOne')).toMatchObject({ outcome: 'executed', damage: null });
+	expect(await world.chain.counterOf(world.account)).toBe(2n ** 53n);
+});
+
+it('survives a call to any precompiled contract', async () => {
+	const world = await World.create();
+	await without(world, ...EVERY_CHECK);
+	for (let address = 1; address <= 17; address++) {
+		const target = pad(numberToHex(address), { size: 20 });
+		const run = await own(world, roomy(call(target, '0x12345678')));
+		expect(['executed', 'reverted'], target).toContain(run.outcome);
+	}
 });
 
 it('does not mistake another account for the visitor’s', async () => {

@@ -163,8 +163,10 @@ export class World {
 					functionName: 'getCount',
 					args: [account]
 				});
-				// At its limit the counter refuses even the allowed call.
-				if (count > Number.MAX_SAFE_INTEGER) damage ??= 'counter';
+				// At its limit the counter refuses even the allowed call. That call may take it
+				// past what the page can count, but an attack may not.
+				const attacked = operation.validation.waived.length > 0;
+				if (attacked && count > Number.MAX_SAFE_INTEGER) damage ??= 'counter';
 				return damage !== null;
 			}
 		});

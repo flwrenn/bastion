@@ -142,6 +142,26 @@ describe('any message a visitor writes', () => {
 		expect((await world.attempt('addOne')).outcome).toBe('executed');
 	});
 
+	it.each([
+		['a stray byte beside the right contract', [], 4, '0x01', 'not exactly the address'],
+		['a length the message cannot hold', [], 131, '0xff', 'runs past the end'],
+		[
+			'another owner where a call has its target',
+			[1],
+			0,
+			concat([HAND_OVER, pad('0xac')]),
+			'target'
+		]
+	] as const)('is refused with a reason that fits %s', async (_, removed, at, hex, reason) => {
+		const world = await World.create();
+		await without(world, ...removed);
+		const run = await own(world, write(world.allowedCall, at, hex));
+		expect(describeRun(run)).toMatchObject({
+			state: 'blocked',
+			reason: expect.stringContaining(reason)
+		});
+	});
+
 	it('is told apart from the ready-made ones only when its bytes differ', async () => {
 		const world = await World.create();
 		const smuggle = attacks.smuggle(world.chain.contracts);
@@ -269,6 +289,16 @@ describe('writing a message', () => {
 		expect(playground).toMatchObject({ draft, keyStatus: 'revoked', step: null });
 		await playground.sendDraft();
 		expect(playground.run).toMatchObject({ attempt: 'custom', key: 'revoked', refusedAt: 0 });
+		playground.destroy();
+	});
+
+	it('gives the app a working key before it repeats an attack from a link', async () => {
+		const playground = await open();
+		await playground.try('smuggle');
+		const link = playground.link!;
+		await playground.revokeKey();
+		await playground.open(link);
+		expect(playground).toMatchObject({ keyStatus: 'active', run: { refusedAt: 4 }, link });
 		playground.destroy();
 	});
 
