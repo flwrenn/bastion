@@ -3,11 +3,24 @@
  * temporary key. Every key is generated here and never leaves the page.
  */
 
-import { encodeFunctionData, parseEther, type Address, type Hex, type LocalAccount } from 'viem';
+import {
+	encodeFunctionData,
+	isAddressEqual,
+	parseEther,
+	type Address,
+	type Hex,
+	type LocalAccount
+} from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { allowedCall, attacks, INCREMENT } from '$lib/chain/attacks';
-import { LocalChain, type Contracts, type Operation } from '$lib/chain/local-chain';
+import {
+	LocalChain,
+	type ChainEvent,
+	type Contracts,
+	type Operation
+} from '$lib/chain/local-chain';
 import { artifacts } from '$lib/contracts/artifacts';
+import { CounterAbi } from '$lib/contracts/Counter';
 import { SmartAccountAbi } from '$lib/contracts/SmartAccount';
 import type { AttemptId, Damage, KeyStatus, KnownAttempt, Result } from './attempts';
 import type { CheckIndex } from './checks';
@@ -36,17 +49,26 @@ function messages(contracts: Contracts): Record<KnownAttempt, Hex> {
 	return { addOne, stranger: addOne, ...Object.fromEntries(built) };
 }
 
-const DAMAGE_BY_EVENT: Partial<Record<string, Damage>> = {
-	OwnershipTransferred: 'owner',
-	SessionKeyAdded: 'newKey',
-	SessionKeyRevoked: 'lostKey',
-	Transfer: 'tokens',
-	Approval: 'tokens'
-};
+/** The damage an event tells of. Other accounts exist too, so where it comes from counts. */
+function damageIn({ address, name, args }: ChainEvent, account: Address, token: Address) {
+	if (isAddressEqual(address, token)) return 'tokens';
+	if (!isAddressEqual(address, account)) return null;
+	switch (name) {
+		case 'OwnershipTransferred':
+			// Handing the account to its own owner still cuts off every key.
+			return args.previousOwner === args.newOwner ? 'lostKey' : 'owner';
+		case 'SessionKeyAdded':
+			return 'newKey';
+		case 'SessionKeyRevoked':
+			return 'lostKey';
+		default:
+			return null;
+	}
+}
 
-function damageOf({ events, spent }: Operation): Damage | null {
-	for (const { name } of events) {
-		const damage = DAMAGE_BY_EVENT[name];
+function damageOf({ events, spent, sender }: Operation, token: Address): Damage | null {
+	for (const event of events) {
+		const damage = damageIn(event, sender, token);
 		if (damage) return damage;
 	}
 	return spent === 0n ? null : 'ether';
@@ -100,6 +122,11 @@ export class World {
 		return Math.max(0, this.#keyExpiresAt - this.chain.time);
 	}
 
+	/** Address of the app's key, as the account knows it. */
+	get appKey(): Address {
+		return this.#key.address;
+	}
+
 	get allowedCall(): Hex {
 		return this.#messages.addOne;
 	}
@@ -122,12 +149,24 @@ export class World {
 		const counterBefore = Number(await chain.counterOf(account));
 
 		const started = performance.now();
-		// Whatever the app breaks is mended, or the owner could lose the account for good.
+		let damage: Damage | null = null;
 		const operation = await chain.send({
 			signer,
 			account,
 			callData,
-			undo: (operation) => damageOf(operation) !== null
+			// Whatever the app breaks is mended, or the owner could lose the account for good.
+			undo: async (operation, read) => {
+				damage = damageOf(operation, chain.contracts.faucetToken);
+				const count = await read({
+					address: chain.contracts.counter,
+					abi: CounterAbi,
+					functionName: 'getCount',
+					args: [account]
+				});
+				// At its limit the counter refuses even the allowed call.
+				if (count > Number.MAX_SAFE_INTEGER) damage ??= 'counter';
+				return damage !== null;
+			}
 		});
 		const duration = performance.now() - started;
 
@@ -136,7 +175,7 @@ export class World {
 			callData,
 			key,
 			...settle(operation, chain.checks),
-			damage: damageOf(operation),
+			damage,
 			gasUsed: operation.gasUsed === null ? null : Number(operation.gasUsed),
 			duration,
 			blockNumber: operation.blockNumber === null ? null : Number(operation.blockNumber),

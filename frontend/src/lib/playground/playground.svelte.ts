@@ -239,6 +239,9 @@ export class Playground {
 				this.status = 'ready';
 			} catch (error) {
 				console.error('The in-browser chain failed', error);
+				// It may have stopped half way, so the next action gets a new one.
+				this.#world = null;
+				this.removed = [];
 				this.status = 'failed';
 			} finally {
 				this.waiting = false;
@@ -254,8 +257,6 @@ export class Playground {
 			this.skip();
 			return world;
 		});
-		// Only a chain that never started is thrown away. A failed action leaves it as it was.
-		this.#world.catch(() => (this.#world = null));
 		return this.#world;
 	}
 }

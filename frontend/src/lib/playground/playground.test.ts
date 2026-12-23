@@ -171,8 +171,7 @@ describe('readMessage', () => {
 		expect(readings(message.tail)).toEqual(['Go to 164', '4 bytes here', 'Add one (decoy)']);
 		expect(readings(message.detour)).toEqual(['Read 36 bytes', 'Set to 999']);
 		// One byte of the original moves the offset. The rest is appended.
-		expect(message.changed.slice(0, 164).filter(Boolean)).toHaveLength(1);
-		expect(message.changed.slice(164).every(Boolean)).toBe(true);
+		expect(message).toMatchObject({ edited: 1, appended: 96 });
 	});
 
 	it.each([

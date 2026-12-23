@@ -116,10 +116,19 @@ export type SendParameters = {
 	/** Set on the first operation: the EntryPoint deploys the account for this owner. */
 	deployFor?: Address;
 	/**
-	 * Asked once the operation is done. When it says true, the state goes back to what it
-	 * was before. The clock and the block number still move on.
+	 * Asked once the operation is done, with a way to read what it left behind. When it
+	 * says true, the state goes back to what it was before. The clock and the block number
+	 * still move on.
 	 */
-	undo?: (operation: Operation) => boolean;
+	undo?: (operation: Operation, read: LocalChain['read']) => Promise<boolean>;
+};
+
+/** What the account's validation does while it runs. */
+type Trace = {
+	spans: SourceSpan[];
+	waived: number[];
+	/** How deep in the call stack it runs, once it has begun. */
+	depth: number | null;
 };
 
 export class LocalChain {
@@ -131,7 +140,7 @@ export class LocalChain {
 	#spans: Map<number, SourceSpan>;
 	/** Lines of SmartAccount.sol that hold the two validation functions. */
 	#validationLines: Set<number>;
-	#trace: { spans: SourceSpan[]; waived: number[] } | null = null;
+	#trace: Trace | null = null;
 	/** Where the body of each removed check began, which runs only when its condition holds. */
 	#removed = new Map<number, number>();
 	/** Calls share one EVM and one trace, so they run one at a time. */
@@ -152,12 +161,20 @@ export class LocalChain {
 
 		const implementation = contracts.implementation.toLowerCase();
 		evm.events.on('step', (step, resume) => {
-			// `codeAddress` is unset while a constructor runs.
-			if (this.#trace && step.codeAddress?.toString() === implementation) {
+			const trace = this.#trace;
+			if (trace?.depth != null && step.depth < trace.depth) {
+				// The account has answered. A call it goes on to make may validate again,
+				// and that answer would be about another message.
+				this.#trace = null;
+			} else if (trace && step.codeAddress?.toString() === implementation) {
+				// `codeAddress` is unset while a constructor runs.
 				const span = this.#spans.get(step.pc);
-				if (span && this.#validationLines.has(span.line)) this.#trace.spans.push(span);
+				if (span && this.#validationLines.has(span.line)) {
+					trace.spans.push(span);
+					trace.depth ??= step.depth;
+				}
 				const waived = this.#removed.get(step.pc);
-				if (waived !== undefined) this.#trace.waived.push(waived);
+				if (waived !== undefined) trace.waived.push(waived);
 			}
 			resume?.();
 		});
@@ -375,7 +392,8 @@ export class LocalChain {
 			let undo = true;
 			try {
 				const operation = await this.#send(parameters);
-				undo = parameters.undo?.(operation) ?? false;
+				undo =
+					(await parameters.undo?.(operation, (parameters) => this.#read(parameters))) ?? false;
 				return operation;
 			} finally {
 				await (undo ? stateManager.revert() : stateManager.commit());
@@ -425,7 +443,7 @@ export class LocalChain {
 
 		const timestamp = this.#time;
 		const balance = await this.#balanceOf(account);
-		const trace = { spans: [], waived: [] };
+		const trace: Trace = { spans: [], waived: [], depth: null };
 		this.#trace = trace;
 		let result: EVMResult;
 		try {
@@ -544,7 +562,7 @@ function refusal(returnData: Hex): Outcome {
 	return { status: 'refused', by: error.startsWith('AA24') ? 'account' : 'entryPoint', error };
 }
 
-function summarise({ spans, waived }: { spans: SourceSpan[]; waived: number[] }): Validation {
+function summarise({ spans, waived }: Trace): Validation {
 	const path = new Set<number>();
 	let decidedAt: number | null = null;
 	for (const { line, text } of spans) {
