@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { prefersReducedMotion } from 'svelte/motion';
-	import { ATTEMPTS, type AttemptId } from './attempts';
+	import { ATTEMPT_IDS, ATTEMPTS, labelOf, showCount, type KnownAttempt } from './attempts';
 	import { CHECKS } from './checks';
+	import CopyLink from './CopyLink.svelte';
 	import MessageStrip from './MessageStrip.svelte';
 	import type { Field } from './message';
 	import OwnerControls from './OwnerControls.svelte';
@@ -10,31 +11,34 @@
 
 	let { playground }: { playground: Playground } = $props();
 
-	const shortcuts: AttemptId[] = ['addOne', 'smuggle', 'wrongFunction', 'sendEther'];
-	const others = (Object.keys(ATTEMPTS) as AttemptId[]).filter((id) => !shortcuts.includes(id));
+	const shortcuts: KnownAttempt[] = ['addOne', 'smuggle', 'wrongFunction', 'sendEther'];
+	const others = ATTEMPT_IDS.filter((id) => !shortcuts.includes(id));
 
 	const run = $derived(playground.run);
 	const verdict = $derived(playground.verdict);
 	const step = $derived(playground.step);
+	const writing = $derived(playground.draft !== null);
+	/** The ready-made attempt on show, if it is one. */
+	const chosen = $derived(writing || run.attempt === 'custom' ? null : run.attempt);
 	const removedLines = $derived(playground.removed.map((index) => playground.checks[index]));
 
-	/** The part of the message being read about, by its first byte. It belongs to one operation. */
-	let selection = $state.raw<{ start: number; of: number } | null>(null);
+	/** The part of the message being read about. It belongs to one operation. */
+	let selection = $state.raw<{ id: string; of: number } | null>(null);
 	const selected = $derived.by((): Field | null => {
 		if (selection?.of !== playground.sent || step !== null) return null;
-		const { head, tail, detour } = playground.message;
-		return [...head, ...tail, ...detour].find(({ span }) => span[0] === selection?.start) ?? null;
+		const { head, tail, detour } = playground.draftMessage ?? playground.message;
+		return [...head, ...tail, ...detour].find(({ id }) => id === selection?.id) ?? null;
 	});
 
 	const line = $derived.by(() => {
 		if (selected) return playground.checks[selected.check];
 		// After a break-in, the hole it came through says more than the line that let it pass.
-		if (step === null && verdict.state === 'breached') {
-			return playground.checks[ATTEMPTS[run.attempt].check];
+		if (step === null && verdict.state === 'breached' && run.hole !== null) {
+			return playground.checks[run.hole];
 		}
 		return playground.line;
 	});
-	const tone = $derived(selected || step !== null ? 'reading' : verdict.state);
+	const tone = $derived(selected || writing || step !== null ? 'reading' : verdict.state);
 
 	let heading: HTMLHeadingElement;
 
@@ -44,9 +48,7 @@
 		heading.focus({ preventScroll: true });
 	}
 
-	function attempt(id: AttemptId) {
-		playground.try(id);
-	}
+	const send = () => press(() => playground.sendDraft());
 </script>
 
 <section class="intro">
@@ -59,29 +61,39 @@
 	</div>
 	<p class="counter">
 		<span>Your counter</span>
-		<output class:breached={step === null && verdict.state === 'breached'}
-			>{playground.counter}</output
+		<output
+			class:breached={step === null &&
+				verdict.state === 'breached' &&
+				run.counter !== run.counterBefore}>{showCount(playground.counter)}</output
 		>
 	</p>
 </section>
 
 <div class="attempts" role="group" aria-label="What the app tries">
 	{#each shortcuts as id (id)}
-		<button type="button" aria-pressed={run.attempt === id} onclick={() => attempt(id)}>
+		<button type="button" aria-pressed={chosen === id} onclick={() => playground.try(id)}>
 			{ATTEMPTS[id].label}
 		</button>
 	{/each}
 	<select
 		aria-label="More attempts"
-		class:chosen={others.includes(run.attempt)}
-		value={others.includes(run.attempt) ? run.attempt : ''}
-		onchange={(event) => attempt(event.currentTarget.value as AttemptId)}
+		class:chosen={chosen && others.includes(chosen)}
+		value={chosen && others.includes(chosen) ? chosen : ''}
+		onchange={(event) => playground.try(event.currentTarget.value as KnownAttempt)}
 	>
 		<option value="" disabled>More attempts</option>
 		{#each others as id (id)}
 			<option value={id}>{ATTEMPTS[id].label}</option>
 		{/each}
 	</select>
+	<button
+		type="button"
+		class="own"
+		aria-pressed={writing || run.attempt === 'custom'}
+		onclick={() => playground.edit()}
+	>
+		Write your own
+	</button>
 </div>
 
 <div class="stage">
@@ -91,18 +103,39 @@
 			{selected}
 			onselect={(field) => {
 				playground.skip();
-				selection = field && { start: field.span[0], of: playground.sent };
+				selection = field && { id: field.id, of: playground.sent };
 			}}
 			onback={() => press(() => (selection = null))}
+			onsend={send}
 		/>
 	</div>
 
 	<section class="outcome" aria-label="What the account decided">
 		<!-- One heading throughout, so it can take the focus of a button that goes away. -->
-		<h2 class={step === null ? verdict.state : 'reading'} tabindex="-1" bind:this={heading}>
-			{step === null ? verdict.title : CHECKS[step].name}
+		<h2
+			class={step === null && !writing ? verdict.state : 'reading'}
+			tabindex="-1"
+			bind:this={heading}
+		>
+			{writing ? 'Write your own attack' : step === null ? verdict.title : CHECKS[step].name}
 		</h2>
-		{#if step !== null}
+		{#if playground.draft}
+			<p class="reason">
+				Type over any byte, or select a part and pick a value for it. Can you make this key do
+				anything but add one?
+			</p>
+			<div class="detail">
+				<span>Starting from “{labelOf(playground.draft.from)}”</span>
+				<button type="button" class="quiet" onclick={() => press(() => playground.discardDraft())}
+					>Discard</button
+				>
+			</div>
+			<p class="network">
+				The repository’s fuzz tests throw random messages at these checks. The key has never done
+				anything else.
+			</p>
+			<button type="button" class="send" onclick={send}>Send it</button>
+		{:else if step !== null}
 			<p class="reason">{CHECKS[step].question}</p>
 			<div class="detail">
 				<span>Line {playground.checks[step]}</span>
@@ -119,11 +152,16 @@
 						Math.round(run.duration)
 					)} ms.
 				</span>
-				{#if !prefersReducedMotion.current}
-					<button type="button" class="quiet" onclick={() => press(() => playground.replay())}
-						>Replay</button
-					>
-				{/if}
+				<span class="again">
+					{#if !prefersReducedMotion.current}
+						<button type="button" class="quiet" onclick={() => press(() => playground.replay())}
+							>Replay</button
+						>
+					{/if}
+					{#if playground.live && playground.link}
+						{#key playground.link}<CopyLink link={playground.link} />{/key}
+					{/if}
+				</span>
 			</div>
 			{#if run.error}
 				<p class="network">
@@ -139,20 +177,30 @@
 					Remove this check and try again
 				</button>
 			{/if}
+			{#if run.damage}
+				<p class="weakened">The page has undone this, so you can keep trying.</p>
+			{/if}
 		{/if}
 		{#if playground.removed.length}
 			<p class="weakened">
 				{playground.removed.length === 1
 					? `The check on line ${removedLines[0]} is`
 					: `${playground.removed.length} checks are`} out of the contract.
-				<button type="button" onclick={() => press(() => playground.restoreChecks())}
-					>Put back</button
-				>
+				{#if !writing}
+					<button type="button" onclick={() => press(() => playground.restoreChecks())}
+						>Put back</button
+					>
+				{/if}
 			</p>
 		{/if}
 		{#if playground.waiting}
 			<p class="weakened" role="status">
-				The contracts are still loading. Your click runs as soon as they are here.
+				The contracts are still loading. This runs as soon as they are here.
+			</p>
+		{/if}
+		{#if playground.badLink}
+			<p class="weakened" role="alert">
+				That link does not hold a whole message. It may have been cut short.
 			</p>
 		{/if}
 		{#if playground.status === 'failed'}
@@ -164,7 +212,7 @@
 			</p>
 		{/if}
 		<p class="sr-only" role="status">
-			{#if step === null}{verdict.title}. {verdict.reason} Line {run.line}.{/if}
+			{#if step === null && !writing}{verdict.title}. {verdict.reason} Line {run.line}.{/if}
 		</p>
 	</section>
 
@@ -350,6 +398,12 @@
 		color: var(--color-mute);
 	}
 
+	.again {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 16px;
+	}
+
 	.quiet,
 	.weakened button {
 		min-height: 36px;
@@ -372,7 +426,8 @@
 		color: var(--color-ink);
 	}
 
-	.remove {
+	.remove,
+	.send {
 		width: 100%;
 		min-height: 46px;
 		margin-top: 14px;
@@ -385,6 +440,14 @@
 
 	.remove:hover {
 		background: #8a2718;
+	}
+
+	.send {
+		background: var(--color-cobalt);
+	}
+
+	.send:hover {
+		background: var(--color-cobalt-deep);
 	}
 
 	h2:focus-visible {
@@ -448,7 +511,8 @@
 			padding-right: 10px;
 		}
 
-		select {
+		select,
+		.own {
 			grid-column: span 2;
 			text-align: center;
 		}

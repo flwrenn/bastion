@@ -1,5 +1,7 @@
 <script lang="ts">
+	import type { Hex } from 'viem';
 	import AllBytes from './AllBytes.svelte';
+	import ByteInput from './ByteInput.svelte';
 	import HexByte from './HexByte.svelte';
 	import type { Field } from './message';
 	import type { Playground } from './playground.svelte';
@@ -8,50 +10,93 @@
 		playground,
 		selected,
 		onselect,
-		onback
+		onback,
+		onsend
 	}: {
 		playground: Playground;
 		selected: Field | null;
 		onselect: (field: Field | null) => void;
 		/** Leave the selected field. The button for it goes away, so the caller moves the focus. */
 		onback: () => void;
+		onsend: () => void;
 	} = $props();
 
 	let allBytes: AllBytes;
 
-	const message = $derived(playground.message);
+	const writing = $derived(playground.draft !== null);
+	const message = $derived(playground.draftMessage ?? playground.message);
 	const unread = $derived(message.bytes.length - 4);
 
 	const position = ([start, end]: Field['span']) => `${start}–${end - 1}`;
 	const plural = (count: number) => `${count} byte${count === 1 ? '' : 's'}`;
+	const write = (at: number, hex: Hex) => playground.write(at, hex);
+	const valueOf = ({ span }: Field) => `0x${message.bytes.slice(...span).join('')}`;
 </script>
 
+{#snippet title({ label, span }: Field)}
+	{label}
+	<span class="position"><span class="sr-only">bytes </span>{position(span)}</span>
+{/snippet}
+
+{#snippet meaning(field: Field)}
+	<svg class="brace" viewBox="0 0 160 12" preserveAspectRatio="none" aria-hidden="true">
+		<path d="M1 1V5H75L80 10L85 5H159V1" vector-effect="non-scaling-stroke" />
+	</svg>
+	<span class="meaning">{field.reading}</span>
+{/snippet}
+
 {#snippet field(field: Field, live: boolean)}
-	<button
-		type="button"
-		class="field"
-		class:reading={live && playground.step === field.check}
-		aria-pressed={selected === field}
-		onclick={() => onselect(selected === field ? null : field)}
-	>
-		<span class="ruler">
-			{field.label}
-			<span class="position"><span class="sr-only">bytes </span>{position(field.span)}</span>
-		</span>
-		<span class="hex" aria-hidden="true">
-			{#each field.shown as index, i (i)}
-				{#if index === null}
-					<span class="gap">··</span>
-				{:else}
-					<HexByte byte={message.bytes[index]} changed={message.changed[index]} />
-				{/if}
-			{/each}
-		</span>
-		<svg class="brace" viewBox="0 0 160 12" preserveAspectRatio="none" aria-hidden="true">
-			<path d="M1 1V5H75L80 10L85 5H159V1" vector-effect="non-scaling-stroke" />
-		</svg>
-		<span class="meaning">{field.reading}</span>
-	</button>
+	{#if writing}
+		<div class="field" class:active={selected === field} role="group" aria-label={field.label}>
+			<button type="button" class="ruler" onclick={() => onselect(field)}>
+				{@render title(field)}
+			</button>
+			<div class="hex">
+				{#each field.shown as item, i (i)}
+					{#if typeof item === 'number'}
+						<ByteInput
+							drawn
+							at={item}
+							byte={message.bytes[item]}
+							changed={message.changed[item]}
+							onwrite={write}
+							onselect={() => onselect(field)}
+							{onsend}
+						/>
+					{:else}
+						<button
+							type="button"
+							class="gap"
+							class:changed={item.changed}
+							aria-label="Show the bytes in between"
+							onclick={() => allBytes.open()}>··</button
+						>
+					{/if}
+				{/each}
+			</div>
+			{@render meaning(field)}
+		</div>
+	{:else}
+		<button
+			type="button"
+			class="field"
+			class:active={selected === field || (live && playground.step === field.check)}
+			aria-pressed={selected === field}
+			onclick={() => onselect(selected === field ? null : field)}
+		>
+			<span class="ruler">{@render title(field)}</span>
+			<span class="hex" aria-hidden="true">
+				{#each field.shown as item, i (i)}
+					{#if typeof item === 'number'}
+						<HexByte byte={message.bytes[item]} changed={message.changed[item]} />
+					{:else}
+						<span class="gap" class:changed={item.changed}>··</span>
+					{/if}
+				{/each}
+			</span>
+			{@render meaning(field)}
+		</button>
+	{/if}
 {/snippet}
 
 <section class="strip" aria-label="The message the app signed">
@@ -62,48 +107,69 @@
 
 	<!-- Rebuilt for each operation sent, so its changed bytes land again. -->
 	{#key playground.sent}
-		<div class="row head">
-			{#each message.head as item (item.span[0])}
-				{@render field(item, true)}
-			{/each}
-			{#if !message.tail.length}
-				<p class="stops">
-					{playground.run.checksRun > 2
-						? 'That check is gone, so the account reads on as if this were one call.'
-						: playground.run.checksRun === 2
-							? `The account stops here. The other ${unread} bytes are never read.`
-							: 'The account refused the key first, so it read none of this.'}
-				</p>
-			{/if}
-		</div>
-		{#if !message.tail.length}
-			<p class="unread" aria-hidden="true">{message.bytes.slice(4).join(' ')}</p>
-		{:else}
-			<div class="row tail">
-				{#each message.tail as item (item.span[0])}
+		<div data-bytes>
+			<div class="row head">
+				{#each message.head as item (item.id)}
 					{@render field(item, true)}
 				{/each}
+				{#if !message.tail.length}
+					<p class="stops">
+						{writing
+							? 'This is not one ordinary call any more, so the other bytes mean something else.'
+							: playground.run.checksRun > 2
+								? 'That check is gone, so the account reads on as if this were one call.'
+								: playground.run.checksRun === 2
+									? `The account stops here. The other ${unread} bytes are never read.`
+									: 'The account refused the key first, so it read none of this.'}
+					</p>
+				{/if}
 			</div>
-		{/if}
-		{#if message.detour.length}
-			<div class="row tail">
-				<p class="fork">
-					<svg viewBox="0 0 58 47" aria-hidden="true">
-						<path d="M4 1V25Q4 36 15 36H53M44 27L53 36L44 45" />
-					</svg>
-					{playground.run.outcome === 'executed' ? 'Solidity read' : 'Solidity would read'}
-				</p>
-				{#each message.detour as item (item.span[0])}
-					{@render field(item, false)}
-				{/each}
-			</div>
-		{/if}
+			{#if !message.tail.length}
+				<p class="unread" aria-hidden="true">{message.bytes.slice(4).join(' ')}</p>
+			{:else}
+				<div class="row tail">
+					{#each message.tail as item (item.id)}
+						{@render field(item, true)}
+					{/each}
+				</div>
+			{/if}
+			{#if message.detour.length}
+				<div class="row tail">
+					<p class="fork">
+						<svg viewBox="0 0 58 47" aria-hidden="true">
+							<path d="M4 1V25Q4 36 15 36H53M44 27L53 36L44 45" />
+						</svg>
+						{!writing && playground.run.outcome === 'executed'
+							? 'Solidity read'
+							: 'Solidity would read'}
+					</p>
+					{#each message.detour as item (item.id)}
+						{@render field(item, false)}
+					{/each}
+				</div>
+			{/if}
+		</div>
 	{/key}
 
 	<footer>
 		{#if selected}
 			<p><strong>Line {playground.checks[selected.check]}.</strong> {selected.note}</p>
-			<button type="button" class="all" onclick={onback}>Back to the result</button>
+			{#if writing}
+				<div class="choices" role="group" aria-label="Values to try">
+					{#each selected.choices as { label, bytes } (label)}
+						<button
+							type="button"
+							class="all"
+							aria-pressed={valueOf(selected) === bytes.toLowerCase()}
+							onclick={() => write(selected.span[0], bytes)}>{label}</button
+						>
+					{/each}
+				</div>
+			{:else}
+				<button type="button" class="all" onclick={onback}>Back to the result</button>
+			{/if}
+		{:else if writing}
+			<p>Select a byte to see what it is for. The dots stand for bytes left out here.</p>
 		{:else if message.edited || message.appended}
 			<span class="swatch" aria-hidden="true"></span>
 			<p>
@@ -120,7 +186,7 @@
 	</footer>
 </section>
 
-<AllBytes bind:this={allBytes} {message} />
+<AllBytes bind:this={allBytes} {playground} {message} {onsend} />
 
 <style>
 	.strip {
@@ -142,6 +208,10 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
+	}
+
+	footer {
+		flex-wrap: wrap;
 	}
 
 	header {
@@ -200,12 +270,11 @@
 		border-radius: 9px;
 	}
 
-	.field:hover {
+	button.field:hover {
 		background: #ffffff16;
 	}
 
-	.reading,
-	.field[aria-pressed='true'] {
+	.active {
 		background: var(--color-cobalt-deep);
 		box-shadow: 0 0 0 1.5px #a5baff;
 	}
@@ -238,6 +307,27 @@
 		font-size: 1.75cqw;
 		line-height: 1;
 		opacity: 0.85;
+	}
+
+	button.gap {
+		align-self: stretch;
+	}
+
+	.gap.changed {
+		opacity: 1;
+		color: var(--color-change);
+		border-bottom: 2px solid;
+	}
+
+	.choices {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.choices [aria-pressed='true'] {
+		color: var(--color-cobalt);
+		background: white;
 	}
 
 	.brace {
@@ -314,7 +404,7 @@
 	}
 
 	footer p {
-		flex: 1;
+		flex: 1 1 22ch;
 	}
 
 	footer strong {

@@ -3,26 +3,33 @@
  * temporary key. Every key is generated here and never leaves the page.
  */
 
-import { encodeFunctionData, parseEther, type Address, type Hex, type LocalAccount } from 'viem';
+import {
+	encodeFunctionData,
+	isAddressEqual,
+	parseEther,
+	type Address,
+	type Hex,
+	type LocalAccount
+} from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { allowedCall, attacks, INCREMENT } from '$lib/chain/attacks';
-import { LocalChain, type Operation } from '$lib/chain/local-chain';
+import {
+	LocalChain,
+	type ChainEvent,
+	type Contracts,
+	type Operation
+} from '$lib/chain/local-chain';
 import { artifacts } from '$lib/contracts/artifacts';
+import { CounterAbi } from '$lib/contracts/Counter';
 import { SmartAccountAbi } from '$lib/contracts/SmartAccount';
-import type { AttemptId, KeyStatus, Result } from './attempts';
+import type { AttemptId, Damage, KeyStatus, KnownAttempt, Result } from './attempts';
 import type { CheckIndex } from './checks';
 
 export const KEY_LIFETIME = 60 * 60;
 
 /** Everything the page needs to show one finished operation. */
-export type Run = {
-	attempt: AttemptId;
+export type Run = Result & {
 	callData: Hex;
-	outcome: Result['outcome'];
-	refusedAt: CheckIndex | null;
-	key: KeyStatus;
-	/** What a live network would report, or null when the operation was included. */
-	error: string | null;
 	/** Line of SmartAccount.sol that settled it. */
 	line: number;
 	/** How many checks ran before it was settled. */
@@ -33,15 +40,46 @@ export type Run = {
 	duration: number;
 	/** Local block that includes it, or null when it was refused. */
 	blockNumber: number | null;
-	/** The account's counter afterwards. */
-	counter: number;
 };
+
+/** The ready-made messages. A stranger signs the same bytes as the allowed call. */
+function messages(contracts: Contracts): Record<KnownAttempt, Hex> {
+	const built = Object.entries(attacks).map(([name, build]) => [name, build(contracts)]);
+	const addOne = allowedCall(contracts);
+	return { addOne, stranger: addOne, ...Object.fromEntries(built) };
+}
+
+/** The damage an event tells of. Other accounts exist too, so where it comes from counts. */
+function damageIn({ address, name, args }: ChainEvent, account: Address, token: Address) {
+	if (isAddressEqual(address, token)) return 'tokens';
+	if (!isAddressEqual(address, account)) return null;
+	switch (name) {
+		case 'OwnershipTransferred':
+			// Handing the account to its own owner still cuts off every key.
+			return args.previousOwner === args.newOwner ? 'lostKey' : 'owner';
+		case 'SessionKeyAdded':
+			return 'newKey';
+		case 'SessionKeyRevoked':
+			return 'lostKey';
+		default:
+			return null;
+	}
+}
+
+function damageOf({ events, spent, sender }: Operation, token: Address): Damage | null {
+	for (const event of events) {
+		const damage = damageIn(event, sender, token);
+		if (damage) return damage;
+	}
+	return spent === 0n ? null : 'ether';
+}
 
 const newAccount = () => privateKeyToAccount(generatePrivateKey());
 
 export class World {
 	readonly chain: LocalChain;
 	readonly account: Address;
+	readonly #messages: Record<KnownAttempt, Hex>;
 	#owner: LocalAccount;
 	#key: LocalAccount = newAccount();
 	#stranger = newAccount();
@@ -52,6 +90,7 @@ export class World {
 		this.chain = chain;
 		this.account = account;
 		this.#owner = owner;
+		this.#messages = messages(chain.contracts);
 	}
 
 	/** Deploy an account holding 1 ETH and hand the app a key for `Counter.increment()`. */
@@ -83,25 +122,54 @@ export class World {
 		return Math.max(0, this.#keyExpiresAt - this.chain.time);
 	}
 
-	get allowedCall(): Hex {
-		return allowedCall(this.chain.contracts);
+	/** Address of the app's key, as the account knows it. */
+	get appKey(): Address {
+		return this.#key.address;
 	}
 
-	async attempt(attempt: AttemptId): Promise<Run> {
+	get allowedCall(): Hex {
+		return this.#messages.addOne;
+	}
+
+	/** Which attempt a message is, when the app's own key signs it. */
+	identify(callData: Hex): AttemptId {
+		const known = Object.entries(this.#messages).find(([, message]) => message === callData);
+		return (known?.[0] as KnownAttempt | undefined) ?? 'custom';
+	}
+
+	/** Send a ready-made attempt, or any message: a new one, or one from an earlier run. */
+	async attempt(message: KnownAttempt | Pick<Run, 'attempt' | 'callData'>): Promise<Run> {
+		const { attempt, callData } =
+			typeof message === 'string'
+				? { attempt: message, callData: this.#messages[message] }
+				: message;
 		const { chain, account } = this;
 		const key = this.keyStatus;
 		const signer = attempt === 'stranger' ? this.#stranger : this.#key;
-		const callData =
-			attempt === 'addOne' || attempt === 'stranger'
-				? this.allowedCall
-				: attacks[attempt]({
-						contracts: chain.contracts,
-						// A new one each time: the account refuses to register a key twice.
-						accomplice: newAccount().address
-					});
+		const counterBefore = Number(await chain.counterOf(account));
 
 		const started = performance.now();
-		const operation = await chain.send({ signer, account, callData });
+		let damage: Damage | null = null;
+		const operation = await chain.send({
+			signer,
+			account,
+			callData,
+			// Whatever the app breaks is mended, or the owner could lose the account for good.
+			undo: async (operation, read) => {
+				damage = damageOf(operation, chain.contracts.faucetToken);
+				const count = await read({
+					address: chain.contracts.counter,
+					abi: CounterAbi,
+					functionName: 'getCount',
+					args: [account]
+				});
+				// At its limit the counter refuses even the allowed call. That call may take it
+				// past what the page can count, but an attack may not.
+				const attacked = operation.validation.waived.length > 0;
+				if (attacked && count > Number.MAX_SAFE_INTEGER) damage ??= 'counter';
+				return damage !== null;
+			}
+		});
 		const duration = performance.now() - started;
 
 		return {
@@ -109,9 +177,11 @@ export class World {
 			callData,
 			key,
 			...settle(operation, chain.checks),
+			damage,
 			gasUsed: operation.gasUsed === null ? null : Number(operation.gasUsed),
 			duration,
 			blockNumber: operation.blockNumber === null ? null : Number(operation.blockNumber),
+			counterBefore,
 			counter: Number(await chain.counterOf(account))
 		};
 	}
@@ -172,20 +242,23 @@ export class World {
 function settle(
 	{ outcome, validation }: Operation,
 	checks: number[]
-): Pick<Run, 'outcome' | 'refusedAt' | 'error' | 'line' | 'checksRun'> {
+): Pick<Run, 'outcome' | 'refusedAt' | 'hole' | 'error' | 'line' | 'checksRun'> {
 	const line = validation.decidedAt;
 	if (line === null) throw new Error('The account settled the operation outside its validation');
 	const checksRun = checks.filter((check) => validation.path.includes(check)).length;
+	const [waived] = validation.waived;
+	const hole = waived === undefined ? null : (checks.indexOf(waived) as CheckIndex);
+	const common = { hole, line, checksRun };
 	if (outcome.status !== 'refused') {
-		return { outcome: outcome.status, refusedAt: null, error: null, line, checksRun };
+		return { ...common, outcome: outcome.status, refusedAt: null, error: null };
 	}
 	const { by, error } = outcome;
 	if (by === 'entryPoint') {
-		return { outcome: 'refused-by-entry-point', refusedAt: null, error, line, checksRun };
+		return { ...common, outcome: 'refused-by-entry-point', refusedAt: null, error };
 	}
 	// The last check to run is the one whose body returned the refusal.
 	const refusedAt = (checksRun - 1) as CheckIndex;
-	return { outcome: 'refused-by-account', refusedAt, error, line, checksRun };
+	return { ...common, outcome: 'refused-by-account', refusedAt, error };
 }
 
 /** `_validateSessionKey` as written, with the number of its first line. */
