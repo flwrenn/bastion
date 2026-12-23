@@ -28,7 +28,7 @@
 
 <section class="owner">
 	<div>
-		<h2>You are also the owner</h2>
+		<h2>You can also play the owner</h2>
 		<p role="status">{status[playground.keyStatus]}</p>
 	</div>
 	<div class="actions" bind:this={actions}>
