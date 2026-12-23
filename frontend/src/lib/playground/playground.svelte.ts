@@ -127,6 +127,8 @@ export class Playground {
 		}
 		const { callData, removed } = shared;
 		await this.#visit(async (world) => {
+			// The link was made with a working key, and shows something else without one.
+			if (world.keyStatus !== 'active') await world.issueKey();
 			await this.#setRemoved(world, removed);
 			await this.#send(world, { attempt: world.identify(callData), callData });
 		});
@@ -242,6 +244,7 @@ export class Playground {
 				// It may have stopped half way, so the next action gets a new one.
 				this.#world = null;
 				this.removed = [];
+				this.keyStatus = 'active';
 				this.status = 'failed';
 			} finally {
 				this.waiting = false;

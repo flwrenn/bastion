@@ -8,7 +8,7 @@
  * Fees are zero here: accounts need no deposit and there is no paymaster.
  */
 
-import { createCustomCommon, Hardfork, Mainnet } from '@ethereumjs/common';
+import { createCustomCommon, Hardfork, Mainnet, type CustomCrypto } from '@ethereumjs/common';
 import { createEVM, type EVM, type EVMResult } from '@ethereumjs/evm';
 import {
 	bytesToHex,
@@ -54,6 +54,12 @@ const DEPLOYER = createAddressFromString('0x00000000000000000000000000000000000d
 const BUNDLER = createAddressFromString('0x00000000000000000000000000000000000b0d1e');
 const BLOCK_GAS_LIMIT = 30_000_000n;
 const SECONDS_PER_BLOCK = 12;
+
+/**
+ * Checks proofs about blobs, which this chain has none of, so every proof is refused.
+ * Without it the EVM throws when a message calls the contract at 0x0a.
+ */
+const NO_BLOBS = { verifyProof: () => false } as unknown as CustomCrypto['kzg'];
 
 const JUMP = 0x56;
 const JUMPI = 0x57;
@@ -183,7 +189,10 @@ export class LocalChain {
 	/** Boot a chain with the EntryPoint, the factory and the demo contracts installed. */
 	static async create(time = Math.floor(Date.now() / 1000)): Promise<LocalChain> {
 		const evm = await createEVM({
-			common: createCustomCommon({ chainId: CHAIN_ID }, Mainnet, { hardfork: Hardfork.Prague })
+			common: createCustomCommon({ chainId: CHAIN_ID }, Mainnet, {
+				hardfork: Hardfork.Prague,
+				customCrypto: { kzg: NO_BLOBS }
+			})
 		});
 		const state = evm.stateManager;
 		for (const caller of [DEPLOYER, BUNDLER]) {

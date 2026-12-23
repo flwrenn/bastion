@@ -28,7 +28,7 @@
 		for (const { label, reading, span } of fields) {
 			// An offset can point back into bytes that another field already shows.
 			if (span[0] < cursor) continue;
-			if (span[0] > cursor) found.push({ title: 'Padding', span: [cursor, span[0]] });
+			if (span[0] > cursor) found.push({ title: 'Other bytes', span: [cursor, span[0]] });
 			found.push({ title: `${label}: ${reading}`, span });
 			cursor = span[1];
 		}
