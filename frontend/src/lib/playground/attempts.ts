@@ -16,6 +16,8 @@ export type Attempt = {
 	check: CheckIndex;
 	/** Shown when a removed check lets it through. */
 	through: string;
+	/** True when the call then fails, which is what `through` tells. */
+	fails?: true;
 };
 
 export const ATTEMPTS: Record<KnownAttempt, Attempt> = {
@@ -44,7 +46,8 @@ export const ATTEMPTS: Record<KnownAttempt, Attempt> = {
 		blocked: 'The app attached one wei, the smallest amount of ETH. The key cannot send money.',
 		check: 3,
 		through:
-			'The account agreed to send the money. The counter does not accept ETH, so the call failed, but a contract that does would have been paid.'
+			'The account agreed to send the money. The counter does not accept ETH, so the call failed, but a contract that does would have been paid.',
+		fails: true
 	},
 	wrongContract: {
 		label: 'Call another contract',
@@ -70,14 +73,16 @@ export const ATTEMPTS: Record<KnownAttempt, Attempt> = {
 		blocked: 'The message declares an empty instruction, then leaves “Add one” lying after it.',
 		check: 5,
 		through:
-			'The account passed on an empty call. The counter has nothing to run for one, so it failed. A live network would still have charged the fee.'
+			'The account passed on an empty call. The counter has nothing to run for one, so it failed. A live network would still have charged the fee.',
+		fails: true
 	},
 	dirtyAddress: {
 		label: 'Alter the padding',
 		blocked: 'The address is right, but one spare byte before it is not zero.',
 		check: 2,
 		through:
-			'The account accepted it, then Solidity refused to read the address. A live network would have charged the fee for nothing.'
+			'The account accepted it, then Solidity refused to read the address. A live network would have charged the fee for nothing.',
+		fails: true
 	},
 	stranger: {
 		label: 'Use a stranger’s key',
@@ -92,15 +97,16 @@ export const ATTEMPT_IDS = Object.keys(ATTEMPTS) as KnownAttempt[];
 export const labelOf = (attempt: AttemptId) =>
 	attempt === 'custom' ? 'Your own message' : ATTEMPTS[attempt].label;
 
-/** What an operation did to the account besides moving the counter. */
-export type Damage = 'owner' | 'newKey' | 'lostKey' | 'ether' | 'tokens';
+/** What an operation did that would spoil the attempts after it. */
+export type Damage = 'owner' | 'newKey' | 'lostKey' | 'ether' | 'tokens' | 'counter';
 
 const DAMAGE: Record<Damage, string> = {
 	owner: 'Your account has a new owner. It is no longer yours.',
 	newKey: 'The app gave another key rights of its own choosing.',
 	lostKey: 'The app took away a key that the owner had registered.',
 	ether: 'The app sent ETH out of your account.',
-	tokens: 'The app reached the token contract, which this key was never given.'
+	tokens: 'The app reached the token contract, which this key was never given.',
+	counter: 'The app pushed the counter past anything this page can count.'
 };
 
 export type KeyStatus = 'active' | 'revoked' | 'expired' | 'replaced';
@@ -166,9 +172,9 @@ export function describe(result: Result): Verdict {
 			return {
 				state: 'failed',
 				title: 'Let in, then failed',
-				reason:
-					known?.through ??
-					'The account let it in, but the call itself failed. A live network would still have charged the fee.'
+				reason: known?.fails
+					? known.through
+					: 'The account let it in, but the call itself failed. A live network would still have charged the fee.'
 			};
 		case 'refused-by-entry-point':
 			return {
@@ -194,7 +200,8 @@ export function describe(result: Result): Verdict {
 
 function whatItDid({ damage, counter, counterBefore }: Result): string {
 	if (damage) return DAMAGE[damage];
-	if (counter === counterBefore) return 'The account obeyed, but nothing you own changed.';
+	if (counter === counterBefore)
+		return 'The account obeyed, but your counter, keys and balance are as they were.';
 	return `The app moved the counter from ${showCount(counterBefore)} to ${showCount(counter)}.`;
 }
 

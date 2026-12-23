@@ -8,8 +8,8 @@ import { formatEther, numberToHex, pad, toFunctionSelector, type Address, type H
 import { isOnRecord, showCount, type Result } from './attempts';
 import type { CheckIndex } from './checks';
 
-/** Up to here the contract reads fixed positions, so a shorter message has fields missing. */
-export const MIN_BYTES = 136;
+/** The allowed call. No ready-made message is shorter, and none can be made shorter. */
+export const MIN_BYTES = 164;
 
 /** Byte positions, end exclusive. */
 export type Span = readonly [start: number, end: number];
@@ -118,7 +118,7 @@ export function readMessage(
 	};
 	const hex = ([start, end]: Span): Hex => `0x${bytes.slice(start, end).join('')}`;
 	const isInside = ([, end]: Span) => end <= bytes.length;
-	/** A word as a position or a length. Anything past the end is as good as infinite. */
+	/** A word as a number. Anything past the end is as good as infinite. */
 	const size = (span: Span) => {
 		const value = BigInt(hex(span));
 		return value > BigInt(bytes.length) ? Infinity : Number(value);
@@ -155,24 +155,41 @@ export function readMessage(
 	};
 	if (!single) return { ...common, head: [outerField], tail: [], detour: [] };
 
-	/** What a call says when it starts at `span` and declares this many bytes. */
-	const describeAction = (span: Span, length: number): string => {
-		switch (hex(span)) {
-			case INCREMENT:
-				return 'Add one';
-			case SET_NUMBER: {
-				const argument: Span = [span[1], span[1] + 32];
-				if (length < SET_NUMBER_LENGTH || !isInside(argument)) return 'Set, but to no number';
-				return `Set to ${showCount(Number(BigInt(hex(argument))))}`;
+	/** The length word at `start`, and the call that Solidity would take from after it. */
+	const callAt = (start: number) => {
+		const span: Span = [start, start + 32];
+		const action: Span = [span[1], span[1] + 4];
+		const length = size(span);
+		const fits = length <= bytes.length - span[1];
+		const name = ((): string => {
+			switch (hex(action)) {
+				case INCREMENT:
+					return 'Add one';
+				case SET_NUMBER: {
+					if (length < 4) return 'Set the counter';
+					if (length < SET_NUMBER_LENGTH || !fits) return 'Set, but to no number';
+					return `Set to ${showCount(Number(BigInt(hex([action[1], action[1] + 32]))))}`;
+				}
+				case CLAIM:
+					return 'Claim tokens';
+				default:
+					return 'Unknown';
 			}
-			case CLAIM:
-				return 'Claim tokens';
-			default:
-				return 'Unknown';
-		}
+		})();
+		return {
+			span,
+			action,
+			fits,
+			/** False when the length leaves out bytes that name the function. */
+			whole: length >= 4,
+			length,
+			readLength: fits ? `Read ${length} bytes` : 'More than there is',
+			name,
+			readName: length >= 4 ? name : length ? `${name}, cut short` : `${name}, left out`
+		};
 	};
-	const readBytes = (length: number) =>
-		length === Infinity ? 'More than there is' : `Read ${length} bytes`;
+	const TOO_LONG = 'The message ends before that. The contract’s check wants a length that fits.';
+	const LEFT_OUT = 'The declared length leaves some or all of these bytes out of the call.';
 
 	const address = hex([ADDRESS_START, TARGET[1]]);
 	const target =
@@ -185,11 +202,9 @@ export function readMessage(
 	const value = BigInt(hex(VALUE));
 	const start = FUNCTION[1] + size(OFFSET);
 	const moved = start !== LENGTH[0];
-	const realLength: Span = [start, start + 32];
-	const realAction: Span = [start + 32, start + 36];
-	const pastTheEnd = !isInside(realLength);
-	const length = size(LENGTH);
-	const action = describeAction(ACTION, length);
+	/** Whether there is a length to read where the offset points. */
+	const leadsSomewhere = isInside([start, start + 32]);
+	const fixed = callAt(LENGTH[0]);
 
 	const head: Field[] = [
 		outerField,
@@ -230,10 +245,14 @@ export function readMessage(
 			id: 'offset',
 			label: 'Offset',
 			span: OFFSET,
-			reading: pastTheEnd ? 'Go past the end' : `Go to ${start}`,
-			note: pastTheEnd
-				? `This points past the end of the message. The contract’s check wants byte ${LENGTH[0]}.`
-				: `Counted from byte ${FUNCTION[1]}, this says the inner call starts at byte ${start}. The contract’s check wants byte ${LENGTH[0]}.`,
+			reading: start < bytes.length ? `Go to ${start}` : 'Go past the end',
+			note:
+				(start >= bytes.length
+					? 'This points past the end of the message.'
+					: leadsSomewhere
+						? `Counted from byte ${FUNCTION[1]}, this says the inner call starts at byte ${start}.`
+						: `Counted from byte ${FUNCTION[1]}, this points to byte ${start}, too close to the end to hold a length.`) +
+				` The contract’s check wants byte ${LENGTH[0]}.`,
 			check: 4,
 			shown: last(OFFSET),
 			choices: OFFSET_CHOICES
@@ -242,12 +261,12 @@ export function readMessage(
 			id: 'length',
 			label: 'Length',
 			span: LENGTH,
-			reading: moved && length !== Infinity ? `${length} bytes here` : readBytes(length),
+			reading: moved && fixed.fits ? `${fixed.length} bytes here` : fixed.readLength,
 			note: moved
-				? `This length belongs to the decoy. Solidity would ${pastTheEnd ? 'look past the end of the message' : 'read the one the offset points to'}.`
-				: length > bytes.length - ACTION[0]
-					? 'The message ends before that. The contract’s check wants a length that fits.'
-					: 'How long the inner call is. Even a function with no arguments needs four bytes.',
+				? `This length belongs to the decoy. Solidity would ${leadsSomewhere ? 'read the one the offset points to' : 'find none where the offset points'}.`
+				: fixed.fits
+					? 'How long the inner call is. Even a function with no arguments needs four bytes.'
+					: TOO_LONG,
 			check: 5,
 			shown: last(LENGTH),
 			choices: LENGTH_CHOICES
@@ -256,49 +275,47 @@ export function readMessage(
 			id: 'action',
 			label: 'Inner function',
 			span: ACTION,
-			reading: moved
-				? `${action} (decoy)`
-				: length === 0
-					? `${action}, left out`
-					: length < 4
-						? `${action}, cut short`
-						: action,
+			reading: moved ? `${fixed.name} (decoy)` : fixed.readName,
 			note: !known
 				? NO_ENTRY
 				: moved
 					? 'A check that looks at a fixed position sees this function. Solidity would look where the offset points.'
-					: length < 4
-						? 'The declared length leaves some or all of these bytes out of the call.'
-						: 'What the contract is asked to do. The owner allowed only “Add one”.',
+					: fixed.whole
+						? 'What the contract is asked to do. The owner allowed only “Add one”.'
+						: LEFT_OUT,
 			check: 6,
 			shown: range(ACTION),
 			choices: ACTION_CHOICES
 		}
 	];
-	if (!moved || pastTheEnd) return { ...common, head, tail, detour: [] };
+	if (!moved || !leadsSomewhere) return { ...common, head, tail, detour: [] };
 
-	const actual = size(realLength);
+	const real = callAt(start);
 	const detour: Field[] = [
 		{
 			id: 'real-length',
 			label: 'Length',
-			span: realLength,
-			reading: readBytes(actual),
-			note: 'The length Solidity would use for the inner call.',
+			span: real.span,
+			reading: real.readLength,
+			note: real.fits
+				? 'The length Solidity would use for the inner call.'
+				: 'The message ends before that, so Solidity would refuse to read the call.',
 			check: 4,
-			shown: last(realLength),
+			shown: last(real.span),
 			choices: LENGTH_CHOICES
 		}
 	];
-	if (isInside(realAction)) {
+	if (real.fits && isInside(real.action)) {
 		detour.push({
 			id: 'real-action',
 			label: 'Inner function',
-			span: realAction,
-			reading: describeAction(realAction, actual),
-			note: 'The function Solidity would run if the account trusted the offset.',
+			span: real.action,
+			reading: real.readName,
+			note: real.whole
+				? 'The function Solidity would run if the account trusted the offset.'
+				: LEFT_OUT,
 			check: 4,
-			shown: range(realAction),
+			shown: range(real.action),
 			choices: ACTION_CHOICES
 		});
 	}

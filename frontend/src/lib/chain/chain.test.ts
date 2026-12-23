@@ -264,7 +264,7 @@ it('keeps operations sent at the same moment from corrupting each other', async 
 it('forgets what an operation changed when asked to, but not that time passed', async () => {
 	const { chain, owner, account } = world;
 	const elsewhere = '0x00000000000000000000000000000000000000ff';
-	const pay = (undo: () => boolean) =>
+	const pay = (undo: () => Promise<boolean>) =>
 		chain.send({
 			signer: owner,
 			account,
@@ -277,17 +277,17 @@ it('forgets what an operation changed when asked to, but not that time passed', 
 		});
 	const block = chain.blockNumber;
 
-	expect(await pay(() => true)).toMatchObject({ outcome: { status: 'executed' }, spent: 7n });
+	expect(await pay(async () => true)).toMatchObject({ outcome: { status: 'executed' }, spent: 7n });
 	expect(await chain.balanceOf(elsewhere)).toBe(0n);
 	expect(await chain.balanceOf(account)).toBe(parseEther('1'));
 	expect(chain.blockNumber).toBe(block + 1n);
 
-	expect((await pay(() => false)).outcome.status).toBe('executed');
+	expect((await pay(async () => false)).outcome.status).toBe('executed');
 	expect(await chain.balanceOf(elsewhere)).toBe(7n);
 
 	// An `undo` that throws must not leave the chain half way.
 	await expect(
-		pay(() => {
+		pay(async () => {
 			throw new Error('no');
 		})
 	).rejects.toThrow('no');

@@ -1,4 +1,4 @@
-import { concat, pad, parseEther, toFunctionSelector, type Hex } from 'viem';
+import { concat, pad, toFunctionSelector, type Hex } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { attacks, INCREMENT } from '$lib/chain/attacks';
 import { describe as describeRun } from './attempts';
@@ -7,15 +7,12 @@ import { isLink, readLink, toLink } from './link';
 import { readMessage, split } from './message';
 import { Playground } from './playground.svelte';
 import { readStop, routeOf, STOPS } from './route';
+import { belongings, own, without } from './testing';
 import { validationSource, World, type Run } from './world';
 
 const HAND_OVER = toFunctionSelector('transferOwnership(address)');
 const join = (bytes: string[]) => `0x${bytes.join('')}` as Hex;
 const write = (message: Hex, at: number, hex: Hex) => join(overwrite(split(message), at, hex));
-
-const own = (world: World, callData: Hex) => world.attempt({ attempt: 'custom', callData });
-const without = (world: World, ...checks: number[]) =>
-	world.chain.removeChecks(checks.map((index) => world.chain.checks[index]));
 
 /** Hundreds of operations take seconds, and longer while other checks share the machine. */
 const SWEEP = { timeout: 60_000 };
@@ -48,6 +45,7 @@ function* messagesNear(world: World, count: number, seed: number) {
 		pad(contracts.counter),
 		pad(contracts.faucetToken),
 		pad(world.account),
+		pad(world.appKey),
 		pad('0xff', { dir: 'right' }),
 		`0x${'ff'.repeat(32)}` as const
 	];
@@ -104,11 +102,13 @@ describe('any message a visitor writes', () => {
 			const world = await World.create();
 			const holes = new Set<number>();
 			const damages = new Set<string>();
+			const before = await belongings(world);
 			for (const { message, removed } of messagesNear(world, 120, 2)) {
 				await without(world, ...removed);
 				const run = await own(world, message);
 				expect(pageText(world, run), message).not.toMatch(/undefined|NaN|Infinity|""/);
 				await without(world);
+				expect(await belongings(world), message).toEqual(before);
 				if (run.outcome === 'executed' || run.outcome === 'reverted') {
 					// The untouched contract is the judge of which check was missing.
 					expect((await own(world, message)).refusedAt, message).toBe(run.hole);
@@ -117,7 +117,6 @@ describe('any message a visitor writes', () => {
 				if (run.damage) {
 					damages.add(run.damage);
 					expect(run.counter, message).toBe(run.counterBefore);
-					expect(await world.chain.balanceOf(world.account)).toBe(parseEther('1'));
 					expect((await world.attempt('addOne')).outcome, message).toBe('executed');
 				}
 			}
@@ -184,9 +183,20 @@ describe('reading unusual bytes', () => {
 		['target', 16, '0x11', 'Unknown'],
 		['target', 4, '0xffff', 'Counter, plus stray bytes'],
 		['action', 132, toFunctionSelector('setNumber(uint256)'), 'Set, but to no number'],
-		['action', 131, '0x02', 'Add one, cut short']
+		['action', 131, '0x02', 'Add one, cut short'],
+		['length', 131, '0x21', 'More than there is'],
+		['offset', 99, '0x90', 'Go to 148'],
+		['real-length', 99, '0x78', 'More than there is']
 	] as const)('the %s with bytes from %i changed reads “%s”', (field, at, hex, reading) => {
 		expect(read(at, hex)[field].reading).toBe(reading);
+	});
+
+	it('names a function where the offset points only when Solidity would get to it', () => {
+		// Bytes 124 to 155 make a length that no message has.
+		expect(read(99, '0x78')).not.toHaveProperty('real-action');
+		// Byte 148 leaves no room for a length at all.
+		expect(read(99, '0x90')).not.toHaveProperty('real-length');
+		expect(read(99, '0x90').offset.note).toContain('too close to the end');
 	});
 
 	it('draws a mark where a changed byte is left out of the drawing', () => {
@@ -295,6 +305,7 @@ describe('links', () => {
 
 	it.each([
 		['cut short', link.slice(0, 40)],
+		['shorter than the allowed call', toLink({ callData: `0x${'00'.repeat(163)}`, removed: [] })],
 		['longer than the page allows', toLink({ callData: `0x${'00'.repeat(600)}`, removed: [] })],
 		['with a check that does not exist', link.replace('46', '47')],
 		['with the same check twice', link.replace('46', '44')],
