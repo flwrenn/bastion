@@ -8,7 +8,7 @@
  * Fees are zero here: accounts need no deposit and there is no paymaster.
  */
 
-import { createCustomCommon, Hardfork, Mainnet } from '@ethereumjs/common';
+import { createCustomCommon, Hardfork, Mainnet, type CustomCrypto } from '@ethereumjs/common';
 import { createEVM, type EVM, type EVMResult } from '@ethereumjs/evm';
 import {
 	bytesToHex,
@@ -55,6 +55,12 @@ const BUNDLER = createAddressFromString('0x00000000000000000000000000000000000b0
 const BLOCK_GAS_LIMIT = 30_000_000n;
 const SECONDS_PER_BLOCK = 12;
 
+/**
+ * Checks proofs about blobs, which this chain has none of, so every proof is refused.
+ * Without it the EVM throws when a message calls the contract at 0x0a.
+ */
+const NO_BLOBS = { verifyProof: () => false } as unknown as CustomCrypto['kzg'];
+
 const JUMP = 0x56;
 const JUMPI = 0x57;
 const PUSH2 = 0x61;
@@ -76,6 +82,8 @@ export type ChainEvent = { address: Address; name: string; args: Record<string, 
 export type Validation = {
 	/** Lines of the validation functions that ran, in order, each listed once. */
 	path: number[];
+	/** Lines of removed checks that would have refused the operation, in order. */
+	waived: number[];
 	/** The `return` that settled it. Null only if validation never reached one. */
 	decidedAt: number | null;
 };
@@ -99,6 +107,8 @@ export type Operation = {
 	events: ChainEvent[];
 	/** Gas the EntryPoint charged for, as its event reports it. Null when it was refused. */
 	gasUsed: bigint | null;
+	/** Wei that left the account. */
+	spent: bigint;
 	/** Block that included it, or null when it was refused. */
 	blockNumber: bigint | null;
 	/** Chain time when it was sent, in unix seconds. */
@@ -111,6 +121,20 @@ export type SendParameters = {
 	callData: Hex;
 	/** Set on the first operation: the EntryPoint deploys the account for this owner. */
 	deployFor?: Address;
+	/**
+	 * Asked once the operation is done, with a way to read what it left behind. When it
+	 * says true, the state goes back to what it was before. The clock and the block number
+	 * still move on.
+	 */
+	undo?: (operation: Operation, read: LocalChain['read']) => Promise<boolean>;
+};
+
+/** What the account's validation does while it runs. */
+type Trace = {
+	spans: SourceSpan[];
+	waived: number[];
+	/** How deep in the call stack it runs, once it has begun. */
+	depth: number | null;
 };
 
 export class LocalChain {
@@ -122,7 +146,9 @@ export class LocalChain {
 	#spans: Map<number, SourceSpan>;
 	/** Lines of SmartAccount.sol that hold the two validation functions. */
 	#validationLines: Set<number>;
-	#trace: SourceSpan[] | null = null;
+	#trace: Trace | null = null;
+	/** Where the body of each removed check began, which runs only when its condition holds. */
+	#removed = new Map<number, number>();
 	/** Calls share one EVM and one trace, so they run one at a time. */
 	#queue: Promise<unknown> = Promise.resolve();
 
@@ -141,10 +167,20 @@ export class LocalChain {
 
 		const implementation = contracts.implementation.toLowerCase();
 		evm.events.on('step', (step, resume) => {
-			// `codeAddress` is unset while a constructor runs.
-			if (this.#trace && step.codeAddress?.toString() === implementation) {
+			const trace = this.#trace;
+			if (trace?.depth != null && step.depth < trace.depth) {
+				// The account has answered. A call it goes on to make may validate again,
+				// and that answer would be about another message.
+				this.#trace = null;
+			} else if (trace && step.codeAddress?.toString() === implementation) {
+				// `codeAddress` is unset while a constructor runs.
 				const span = this.#spans.get(step.pc);
-				if (span && this.#validationLines.has(span.line)) this.#trace.push(span);
+				if (span && this.#validationLines.has(span.line)) {
+					trace.spans.push(span);
+					trace.depth ??= step.depth;
+				}
+				const waived = this.#removed.get(step.pc);
+				if (waived !== undefined) trace.waived.push(waived);
 			}
 			resume?.();
 		});
@@ -153,7 +189,10 @@ export class LocalChain {
 	/** Boot a chain with the EntryPoint, the factory and the demo contracts installed. */
 	static async create(time = Math.floor(Date.now() / 1000)): Promise<LocalChain> {
 		const evm = await createEVM({
-			common: createCustomCommon({ chainId: CHAIN_ID }, Mainnet, { hardfork: Hardfork.Prague })
+			common: createCustomCommon({ chainId: CHAIN_ID }, Mainnet, {
+				hardfork: Hardfork.Prague,
+				customCrypto: { kzg: NO_BLOBS }
+			})
 		});
 		const state = evm.stateManager;
 		for (const caller of [DEPLOYER, BUNDLER]) {
@@ -243,17 +282,20 @@ export class LocalChain {
 	async removeChecks(lines: number[]): Promise<void> {
 		const bodies = this.#checkBodies();
 		const patched = this.#code.slice();
+		const removed = new Map<number, number>();
 		for (const line of lines) {
 			const body = bodies.get(line);
 			if (!body) throw new Error(`SmartAccount.sol:${line} is not a session-key check`);
 			patched.set([PUSH2, body.end >> 8, body.end & 0xff, JUMP], body.start);
+			removed.set(body.start, line);
 		}
-		await this.#exclusive(() =>
-			this.#evm.stateManager.putCode(
+		await this.#exclusive(async () => {
+			await this.#evm.stateManager.putCode(
 				createAddressFromString(this.contracts.implementation),
 				patched
-			)
-		);
+			);
+			this.#removed = removed;
+		});
 	}
 
 	/**
@@ -292,10 +334,13 @@ export class LocalChain {
 		});
 	}
 
-	async balanceOf(address: Address): Promise<bigint> {
-		const account = await this.#exclusive(() =>
-			this.#evm.stateManager.getAccount(createAddressFromString(address))
-		);
+	balanceOf(address: Address): Promise<bigint> {
+		return this.#exclusive(() => this.#balanceOf(address));
+	}
+
+	/** {@link balanceOf}, for callers that already hold the chain. */
+	async #balanceOf(address: Address): Promise<bigint> {
+		const account = await this.#evm.stateManager.getAccount(createAddressFromString(address));
 		return account?.balance ?? 0n;
 	}
 
@@ -350,7 +395,19 @@ export class LocalChain {
 	/** Sign an operation and put it through `EntryPoint.handleOps`, as a bundler would. */
 	send(parameters: SendParameters): Promise<Operation> {
 		// The nonce has to stay current until the EntryPoint checks it.
-		return this.#exclusive(() => this.#send(parameters));
+		return this.#exclusive(async () => {
+			const { stateManager } = this.#evm;
+			await stateManager.checkpoint();
+			let undo = true;
+			try {
+				const operation = await this.#send(parameters);
+				undo =
+					(await parameters.undo?.(operation, (parameters) => this.#read(parameters))) ?? false;
+				return operation;
+			} finally {
+				await (undo ? stateManager.revert() : stateManager.commit());
+			}
+		});
 	}
 
 	async #send({ signer, account, callData, deployFor }: SendParameters): Promise<Operation> {
@@ -394,13 +451,13 @@ export class LocalChain {
 		});
 
 		const timestamp = this.#time;
-		this.#trace = [];
+		const balance = await this.#balanceOf(account);
+		const trace: Trace = { spans: [], waived: [], depth: null };
+		this.#trace = trace;
 		let result: EVMResult;
-		let trace: SourceSpan[];
 		try {
 			result = await this.#call(createAddressFromString(this.contracts.entryPoint), handleOps);
 		} finally {
-			trace = this.#trace;
 			this.#trace = null;
 		}
 
@@ -424,6 +481,7 @@ export class LocalChain {
 			validation: summarise(trace),
 			events,
 			gasUsed: chargedGas(events),
+			spent: balance - (await this.#balanceOf(account)),
 			blockNumber: outcome.status === 'refused' ? null : this.#blockNumber,
 			timestamp
 		};
@@ -513,10 +571,10 @@ function refusal(returnData: Hex): Outcome {
 	return { status: 'refused', by: error.startsWith('AA24') ? 'account' : 'entryPoint', error };
 }
 
-function summarise(trace: SourceSpan[]): Validation {
+function summarise({ spans, waived }: Trace): Validation {
 	const path = new Set<number>();
 	let decidedAt: number | null = null;
-	for (const { line, text } of trace) {
+	for (const { line, text } of spans) {
 		if (text.startsWith('function')) continue;
 		path.add(line);
 		// Control passes back through this delegating return after the callee has decided.
@@ -524,7 +582,7 @@ function summarise(trace: SourceSpan[]): Validation {
 			decidedAt = line;
 		}
 	}
-	return { path: [...path], decidedAt };
+	return { path: [...path], waived, decidedAt };
 }
 
 /** Line numbers that the named functions of SmartAccount.sol span. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AttemptId } from './attempts';
+import type { KnownAttempt } from './attempts';
 import { readMessage } from './message';
 import { openingStop, readsChange, readStop, routeOf, stateAt, STOPS } from './route';
 import { World, type Run } from './world';
@@ -24,7 +24,7 @@ function walk(world: World, run: Run) {
 	};
 }
 
-const send = async (attempt: AttemptId, prepare?: (world: World) => unknown) => {
+const send = async (attempt: KnownAttempt, prepare?: (world: World) => unknown) => {
 	const world = await World.create();
 	await prepare?.(world);
 	return walk(world, await world.attempt(attempt));

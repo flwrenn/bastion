@@ -3,7 +3,7 @@
  * passes, where it ends, and what each stop has in front of it.
  */
 
-import { ATTEMPTS, describe, isOnRecord, type KeyStatus } from './attempts';
+import { describe, isOnRecord, showCount, type KeyStatus } from './attempts';
 import { CHECKS, type CheckIndex } from './checks';
 import type { Message } from './message';
 import { CONFIRMATIONS } from './reorg';
@@ -73,11 +73,10 @@ export function routeOf({ outcome, refusedAt }: Pick<Run, 'outcome' | 'refusedAt
  * The stop to show first: where the run was stopped, the hole an attack came through, or
  * the start.
  */
-export function openingStop(run: Pick<Run, 'attempt' | 'outcome' | 'refusedAt' | 'key'>) {
+export function openingStop(run: Pick<Run, 'outcome' | 'refusedAt' | 'hole'>) {
 	const { end, ending } = routeOf(run);
 	if (ending !== 'recorded') return end;
-	if (run.attempt === 'addOne' && run.key === 'active') return 0;
-	return FIRST_CHECK + ATTEMPTS[run.attempt].check;
+	return run.hole === null ? 0 : FIRST_CHECK + run.hole;
 }
 
 /** The route while the checks are replayed one at a time. */
@@ -230,7 +229,7 @@ export function readStop(
 				text: describe(run).reason,
 				facts: [
 					...(target ? [{ label: 'Contract', value: target.reading }] : []),
-					{ label: 'Your counter now', value: String(run.counter) },
+					{ label: 'Your counter now', value: showCount(run.counter) },
 					...gas
 				],
 				lines: []

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ATTEMPTS } from './attempts';
+	import { labelOf } from './attempts';
 	import type { Playground } from './playground.svelte';
 	import Reorg from './Reorg.svelte';
 	import {
@@ -82,8 +82,8 @@
 <section class="journey" aria-labelledby="journey-title">
 	<h2 id="journey-title">Follow one operation</h2>
 	<p class="intro">
-		An app with a temporary key to your Ethereum account tried “{ATTEMPTS[run.attempt].label}”. Step
-		along its route to see what each stop read, and what it decided.
+		An app with a temporary key to your Ethereum account tried “{labelOf(run.attempt)}”. Step along
+		its route to see what each stop read, and what it decided.
 	</p>
 
 	<div class="card">
