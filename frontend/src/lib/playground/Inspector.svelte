@@ -11,7 +11,7 @@
 
 	let { playground }: { playground: Playground } = $props();
 
-	const shortcuts: KnownAttempt[] = ['addOne', 'smuggle', 'wrongFunction', 'sendEther'];
+	const shortcuts: KnownAttempt[] = ['addOne', 'wrongFunction', 'smuggle', 'sendEther'];
 	const others = ATTEMPT_IDS.filter((id) => !shortcuts.includes(id));
 
 	const run = $derived(playground.run);
@@ -20,6 +20,20 @@
 	const writing = $derived(playground.draft !== null);
 	/** The ready-made attempt on show, if it is one. */
 	const chosen = $derived(writing || run.attempt === 'custom' ? null : run.attempt);
+	/** True while the page still shows the run it opened with. */
+	const fresh = $derived(playground.sent === 0 && !writing);
+	/** Points a newcomer at the attack that is easiest to follow. */
+	const suggested = $derived(fresh ? 'wrongFunction' : null);
+	const STEPS = [
+		'Try an attack',
+		'See the line of code that stops it',
+		'Take that line out and try again'
+	];
+	const stage = $derived.by(() => {
+		if (writing || playground.sent === 0) return 0;
+		if (step !== null || verdict.state === 'blocked') return 1;
+		return verdict.state === 'allowed' ? 0 : 2;
+	});
 	const removedLines = $derived(playground.removed.map((index) => playground.checks[index]));
 
 	/** The part of the message being read about. It belongs to one operation. */
@@ -53,10 +67,14 @@
 
 <section class="intro">
 	<div>
-		<h1>This key can only add one.</h1>
+		<h1>Lend an app a key that can do one thing.</h1>
 		<p>
-			You lent an app a temporary key to your Ethereum account. Play the app, and try to make the
-			key do anything else.
+			An app with full access to your crypto wallet can empty it. Bastion is a wallet that lends the
+			app a limited key instead. This one may add one to a counter, and nothing else.
+		</p>
+		<p class="challenge">
+			You are a dishonest app. Try to make the key do more. The wallet’s real code runs in this page
+			and decides.
 		</p>
 	</div>
 	<p class="counter">
@@ -69,10 +87,22 @@
 	</p>
 </section>
 
-<div class="attempts" role="group" aria-label="What the app tries">
+<ol class="steps" aria-label="How to play">
+	{#each STEPS as text, i (i)}
+		<li aria-current={stage === i ? 'step' : undefined}>{text}</li>
+	{/each}
+</ol>
+
+<div class="attempts" class:fresh role="group" aria-label="What the app tries">
 	{#each shortcuts as id (id)}
-		<button type="button" aria-pressed={chosen === id} onclick={() => playground.try(id)}>
+		<button
+			type="button"
+			class:suggested={suggested === id}
+			aria-pressed={chosen === id}
+			onclick={() => playground.try(id)}
+		>
 			{ATTEMPTS[id].label}
+			{#if suggested === id}<span class="start">Start here</span>{/if}
 		</button>
 	{/each}
 	<select
@@ -92,7 +122,7 @@
 		aria-pressed={writing || run.attempt === 'custom'}
 		onclick={() => playground.edit()}
 	>
-		Write your own
+		Write your own attack
 	</button>
 </div>
 
@@ -144,7 +174,11 @@
 				>
 			</div>
 		{:else}
-			<p class="reason">{verdict.reason}</p>
+			<p class="reason">
+				{fresh
+					? 'To show what the key is for, the page had the app add one to your counter. Now try something the key is not for.'
+					: verdict.reason}
+			</p>
 			<div class="detail">
 				<span>
 					Line {run.line}. {playground.live ? 'Ran' : 'Recorded'} in {Math.max(
@@ -253,6 +287,13 @@
 		color: var(--color-soft);
 	}
 
+	.intro div .challenge {
+		max-width: none;
+		margin-top: 6px;
+		font-weight: 600;
+		color: var(--color-ink);
+	}
+
 	.counter {
 		flex: none;
 		display: flex;
@@ -270,6 +311,47 @@
 		line-height: 1;
 		letter-spacing: -0.05em;
 		color: var(--color-ink);
+	}
+
+	.steps {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 28px;
+		margin-bottom: 14px;
+		font-size: 15px;
+		font-weight: 500;
+		color: var(--color-mute);
+		counter-reset: step;
+	}
+
+	.steps li {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		counter-increment: step;
+	}
+
+	.steps li::before {
+		content: counter(step);
+		display: grid;
+		place-items: center;
+		width: 22px;
+		height: 22px;
+		border-radius: 50%;
+		font-size: 13px;
+		font-weight: 700;
+		box-shadow: inset 0 0 0 1.5px #b8c5da;
+	}
+
+	.steps [aria-current] {
+		font-weight: 700;
+		color: var(--color-ink);
+	}
+
+	.steps [aria-current]::before {
+		color: white;
+		background: var(--color-cobalt);
+		box-shadow: none;
 	}
 
 	.attempts {
@@ -302,6 +384,34 @@
 		color: white;
 		background-color: var(--color-ink);
 		box-shadow: none;
+	}
+
+	/* The recorded run is on show, but the first thing to press is another button. */
+	.attempts.fresh button[aria-pressed='true'] {
+		color: var(--color-ink);
+		background-color: #dde4f3;
+	}
+
+	.attempts .suggested {
+		color: white;
+		background-color: var(--color-cobalt);
+		box-shadow: none;
+	}
+
+	.attempts .suggested:hover {
+		color: white;
+		background-color: var(--color-cobalt-deep);
+		box-shadow: none;
+	}
+
+	.start {
+		margin-left: 8px;
+		padding: 2px 8px;
+		border-radius: 99px;
+		font-size: 13px;
+		white-space: nowrap;
+		color: var(--color-cobalt);
+		background: white;
 	}
 
 	select {
@@ -509,6 +619,19 @@
 			width: 100%;
 			padding-left: 10px;
 			padding-right: 10px;
+		}
+
+		/* No room beside the label, so it sits on the edge of the button. */
+		.suggested {
+			position: relative;
+		}
+
+		.start {
+			position: absolute;
+			top: -11px;
+			right: 10px;
+			margin: 0;
+			box-shadow: 0 0 0 1.5px var(--color-cobalt);
 		}
 
 		select,
