@@ -137,24 +137,8 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("rpc client is required")
 	}
 
-	if err := s.runIndexOnce(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("initial index iteration failed: %w", err)
-	}
-
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
-
-	ticker := time.NewTicker(s.cfg.PollInterval)
-	defer ticker.Stop()
-	wakeCh := make(chan struct{}, 1)
-
-	if s.cfg.WSURL != "" {
-		slog.Info("starting head subscription", "ws_endpoint", websocketLogEndpoint(s.cfg.WSURL))
-		go s.runHeadSubscriptionLoop(runCtx, wakeCh)
-	}
 
 	runIteration := func() error {
 		err := s.runIndexOnce(runCtx)
@@ -169,6 +153,19 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 		slog.Error("index iteration failed", "err", err)
 		return nil
+	}
+
+	if err := runIteration(); err != nil {
+		return err
+	}
+
+	ticker := time.NewTicker(s.cfg.PollInterval)
+	defer ticker.Stop()
+	wakeCh := make(chan struct{}, 1)
+
+	if s.cfg.WSURL != "" {
+		slog.Info("starting head subscription", "ws_endpoint", websocketLogEndpoint(s.cfg.WSURL))
+		go s.runHeadSubscriptionLoop(runCtx, wakeCh)
 	}
 
 	for {
@@ -564,54 +561,42 @@ func (s *Service) validateInitialBackfillConfig(hasCursor bool) error {
 }
 
 // fetchLogs reads the EntryPoint logs of [fromBlock, toBlock] in requests of
-// at most BatchSize blocks, halving any request whose response is too large.
+// at most BatchSize blocks. It halves the requests when a response is too large
+// or the provider refuses one, because providers limit the range of a request
+// and share no error code that says so.
 func (s *Service) fetchLogs(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
 	var logs []rpcLog
-	for chunkFrom := fromBlock; ; {
-		chunkTo := chunkFrom + s.cfg.BatchSize - 1
-		if chunkTo > toBlock || chunkTo < chunkFrom {
-			chunkTo = toBlock
+	width := s.cfg.BatchSize
+	for from := fromBlock; ; {
+		to := toBlock
+		if toBlock-from >= width {
+			to = from + width - 1
 		}
-		chunk, err := s.fetchLogChunk(ctx, chunkFrom, chunkTo)
+		chunk, err := s.rpc.getLogs(
+			ctx,
+			s.entryPoint,
+			[]string{
+				userOperationEventTopic,
+				accountDeployedTopic,
+				userOperationRevertReasonTopic,
+			},
+			from,
+			to,
+		)
 		if err != nil {
-			return nil, err
+			if from < to && (isRPCResponseTooLarge(err) || isRPCRefusal(err)) {
+				width = (to - from + 1) / 2
+				slog.Debug("eth_getLogs refused; narrowing the range", "from", from, "to", to, "width", width, "err", err)
+				continue
+			}
+			return nil, fmt.Errorf("fetch logs [%d,%d]: %w", from, to, err)
 		}
 		logs = append(logs, chunk...)
-		if chunkTo == toBlock {
+		if to == toBlock {
 			return logs, nil
 		}
-		chunkFrom = chunkTo + 1
+		from = to + 1
 	}
-}
-
-func (s *Service) fetchLogChunk(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
-	logs, err := s.rpc.getLogs(
-		ctx,
-		s.entryPoint,
-		[]string{
-			userOperationEventTopic,
-			accountDeployedTopic,
-			userOperationRevertReasonTopic,
-		},
-		fromBlock,
-		toBlock,
-	)
-	if err == nil {
-		return logs, nil
-	}
-	if !isRPCResponseTooLarge(err) || fromBlock == toBlock {
-		return nil, fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
-	}
-	mid := fromBlock + (toBlock-fromBlock)/2
-	left, err := s.fetchLogChunk(ctx, fromBlock, mid)
-	if err != nil {
-		return nil, err
-	}
-	right, err := s.fetchLogChunk(ctx, mid+1, toBlock)
-	if err != nil {
-		return nil, err
-	}
-	return append(left, right...), nil
 }
 
 // indexRange stores the canonical events of [fromBlock, toBlock] in place of

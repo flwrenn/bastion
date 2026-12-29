@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -139,13 +140,13 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("create rpc request %s: %w", method, err)
+		return fmt.Errorf("create rpc request %s: %w", method, withoutURL(err))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("send rpc request %s: %w", method, err)
+		return fmt.Errorf("send rpc request %s: %w", method, withoutURL(err))
 	}
 	defer httpResp.Body.Close()
 
@@ -188,6 +189,16 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 	}
 
 	return nil
+}
+
+// withoutURL drops the URL that net/http and net/url put in their errors.
+// Providers carry the API key in it, and these errors are logged.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // callWithRetry wraps call with exponential backoff and rate limit awareness.
@@ -320,6 +331,17 @@ func isRPCResponseTooLarge(err error) bool {
 	return errors.Is(err, errRPCResponseTooLarge)
 }
 
+// isRPCRefusal reports whether the provider answered and declined the call,
+// as opposed to failing or not answering.
+func isRPCRefusal(err error) bool {
+	var httpErr *httpStatusError
+	if errors.As(err, &httpErr) {
+		return httpErr.statusCode < 500 && httpErr.statusCode != http.StatusTooManyRequests
+	}
+	var jsonErr *jsonRPCCallError
+	return errors.As(err, &jsonErr)
+}
+
 // --- Convenience wrappers (all use callWithRetry) ---
 
 func (c *rpcClient) latestBlockNumber(ctx context.Context) (uint64, error) {
@@ -355,6 +377,9 @@ func (c *rpcClient) getLogs(ctx context.Context, address string, topic0s []strin
 	var logs []rpcLog
 	if err := c.callWithRetry(ctx, "eth_getLogs", []any{filter}, &logs); err != nil {
 		return nil, err
+	}
+	if logs == nil {
+		return nil, fmt.Errorf("rpc eth_getLogs: null result for blocks [%d,%d]", fromBlock, toBlock)
 	}
 
 	return logs, nil
