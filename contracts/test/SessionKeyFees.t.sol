@@ -61,8 +61,16 @@ contract SessionKeyFeesTest is Test {
         return entryPoint.getUserOpHash(op);
     }
 
+    function _bundle(uint256 priv, uint256 feePerGas, bytes memory paymasterAndData)
+        internal
+        view
+        returns (PackedUserOperation[] memory)
+    {
+        return _bundle(priv, feePerGas, feePerGas, paymasterAndData);
+    }
+
     /// @dev The one call the key is allowed to make, at a price the signer chooses.
-    function _bundle(uint256 priv, uint256 maxFeePerGas, bytes memory paymasterAndData)
+    function _bundle(uint256 priv, uint256 priorityFeePerGas, uint256 maxFeePerGas, bytes memory paymasterAndData)
         internal
         view
         returns (PackedUserOperation[] memory ops)
@@ -76,7 +84,7 @@ contract SessionKeyFeesTest is Test {
             ),
             accountGasLimits: bytes32((uint256(200_000) << 128) | 200_000),
             preVerificationGas: GAS,
-            gasFees: bytes32((maxFeePerGas << 128) | maxFeePerGas),
+            gasFees: bytes32((priorityFeePerGas << 128) | maxFeePerGas),
             paymasterAndData: paymasterAndData,
             signature: ""
         });
@@ -129,11 +137,14 @@ contract SessionKeyFeesTest is Test {
     }
 
     /// @notice Whatever price and paymaster a key signs, the account pays nothing.
-    function testFuzz_theAccountNeverPays(uint256 maxFeePerGas, uint256 paymaster) public {
-        maxFeePerGas = bound(maxFeePerGas, 0, 5000 gwei);
+    function testFuzz_theAccountNeverPays(uint256 priorityFeePerGas, uint256 maxFeePerGas, uint256 paymaster) public {
+        priorityFeePerGas = bound(priorityFeePerGas, 0, 5000 gwei);
+        // Half the runs ask for no fee at all, which the account accepts without a sponsor.
+        maxFeePerGas = maxFeePerGas % 2 == 0 ? 0 : bound(maxFeePerGas, 0, 5000 gwei);
         entryPoint.depositTo{value: 5 ether}(address(account));
         bytes[4] memory paymasters = [bytes(""), _paidBy(address(0)), _paidBy(address(account)), _paidBy(sponsor)];
-        PackedUserOperation[] memory ops = _bundle(thiefPriv, maxFeePerGas, paymasters[paymaster % 4]);
+        PackedUserOperation[] memory ops =
+            _bundle(thiefPriv, priorityFeePerGas, maxFeePerGas, paymasters[paymaster % 4]);
 
         uint256 before = _wealth();
         vm.prank(thief, thief);
