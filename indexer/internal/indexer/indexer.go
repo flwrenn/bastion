@@ -34,7 +34,7 @@ type Service struct {
 	// once: a commit whose acknowledgement is lost is not reported. It is
 	// safe to leave nil.
 	OnOperationsIndexed func([]db.UserOperation)
-	// OnOperationsWithdrawn is called after a commit that dropped or moved an
+	// OnOperationsWithdrawn is called after a commit that dropped or changed an
 	// operation reported before. Whoever shows operations has to read them
 	// again. It runs after OnOperationsIndexed for the same commit, and is safe
 	// to leave nil.
