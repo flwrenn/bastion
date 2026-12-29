@@ -47,7 +47,7 @@ export function formatRevertReason(data: Hex | undefined): string {
 	}
 	// Control characters would garble the row, and U+FFFD stands for bytes that are not text.
 	// eslint-disable-next-line no-control-regex
-	return /[\x00-\x08\x0e-\x1f\ufffd]/.test(text) ? data : text;
+	return text && !/[\x00-\x08\x0e-\x1f\ufffd]/.test(text) ? text : data;
 }
 
 /** Truncates a hex string: 0xabcd…ef12 */

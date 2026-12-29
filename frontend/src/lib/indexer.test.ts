@@ -107,6 +107,17 @@ it('keeps the new place of an operation that moves while a page is on its way', 
 	expect(shown()).toEqual(['A@102b', 'B@101a']);
 });
 
+it('trusts a full page over a live row that is too old to be on it', async () => {
+	const newer = Array.from({ length: PAGE - 1 }, (_, i) => op(`N${i}`, 300 - i));
+	stored = [...newer, op('A', 101, 'b')];
+	held = [];
+	FakeSocket.last.onopen?.();
+	receive(op('A', 100));
+	held.forEach((release) => release());
+	await settle();
+	expect(shown().filter((row) => row.startsWith('A'))).toEqual(['A@101b']);
+});
+
 it('moves an operation that a full page shows higher up', async () => {
 	const newer = Array.from({ length: PAGE - 1 }, (_, i) => op(`N${i}`, 300 - i));
 	stored = [op('A', 301, 'b'), ...newer, op('B', 101)];
@@ -146,4 +157,20 @@ it('stays connected when polls from before the socket opened fail late', async (
 	late.forEach((release) => release());
 	await settle();
 	expect(feed.status).toBe('connected');
+});
+
+it('keeps polling when polls from an earlier outage fail late', async () => {
+	FakeSocket.last.close();
+	await settle();
+	held = [];
+	await vi.advanceTimersByTimeAsync(15_000);
+	const late = held;
+	held = null;
+	FakeSocket.last.onopen?.();
+	FakeSocket.last.close();
+	await settle();
+	broken = true;
+	late.forEach((release) => release());
+	await settle();
+	expect(feed.status).toBe('polling');
 });

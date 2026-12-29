@@ -40,6 +40,7 @@ describe('revert reasons', () => {
 		['an error of a contract we do not know', '0x82b42900', '0x82b42900'],
 		['a message that holds control characters', errorString('a\u0007b'), errorString('a\u0007b')],
 		['a message that is not valid text', brokenString, brokenString],
+		['bytes that decode to no text at all', '0xefbbbf', '0xefbbbf'],
 		['nothing', '0x', '']
 	])('shows %s', (_, data, text) => {
 		expect(formatRevertReason(data)).toBe(text);
