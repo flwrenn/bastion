@@ -39,7 +39,11 @@ func hideKey(text, endpoint string) string {
 	if err != nil {
 		return text // normalizeEndpoint lets no such endpoint through.
 	}
-	forms := []string{parsed.RequestURI(), parsed.EscapedPath(), parsed.Path, parsed.RawQuery, parsed.User.Username()}
+	user := parsed.User.Username()
+	forms := []string{
+		parsed.RequestURI(), parsed.EscapedPath(), parsed.Path, parsed.RawQuery,
+		url.User(user).String(), user,
+	}
 	for _, values := range parsed.Query() {
 		forms = append(forms, values...)
 	}
