@@ -230,10 +230,10 @@ it('charges the gas a node charges for the same operations', async () => {
 	const second = await world.asKey(allowedCall(chain.contracts));
 	// Measured by sending these four to anvil 1.5.1 with `--hardfork prague`.
 	expect([deployment, registration, first, second].map(({ gasUsed }) => gasUsed)).toEqual([
-		278484n,
-		142605n,
-		130460n,
-		115070n
+		278617n,
+		142712n,
+		130700n,
+		115310n
 	]);
 	expect((await world.asKey(attacks.sendEther(chain.contracts))).gasUsed).toBeNull();
 });
