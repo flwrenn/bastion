@@ -205,17 +205,17 @@ Optional indexer env vars:
 
 - `WS_RPC_URL` — WebSocket RPC endpoint for `eth_subscribe` new-head triggers (falls back to poll-only when unset)
 - `ENTRYPOINT` — override EntryPoint address (default: canonical v0.7)
-- `INDEXER_BATCH_SIZE` — max block span per `eth_getLogs` batch (default `500`)
+- `INDEXER_BATCH_SIZE` — max block span per `eth_getLogs` batch (default `500`). When a provider refuses a span, the indexer halves it until the call goes through. Free plans can allow as few as 10 blocks; set that number here to skip the refused calls
 - `INDEXER_CONFIRMATIONS` — confirmation lag before indexing (default `3`)
 - `INDEXER_REORG_WINDOW` — blocks below the cursor rescanned whenever the safe head has moved past it (default = confirmations)
 - `INDEXER_POLL_INTERVAL` — polling interval (default `4s`)
 - `INDEXER_REQUEST_TIMEOUT` — per-RPC request timeout (default `15s`). With `WS_RPC_URL` set, it is also the time between pings on the new-head subscription and the time allowed for each reply; a peer that stops answering is dropped and reconnected
 - `INDEXER_RPC_CONCURRENCY` — max concurrent RPC calls for tx/block enrichment (default `8`)
 - `INDEXER_RPC_RESPONSE_MAX_BYTES` — max RPC response size before adaptive range splitting (default `8388608`)
-- `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`)
+- `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`). Network errors, HTTP `429` and `5xx`, and rate-limit error codes are retried. After any other failure the pass stops, and the next poll picks up from the saved cursor
 - `INDEXER_RPC_RETRY_BASE_DELAY` — initial backoff delay between retries (default `500ms`)
 - `INDEXER_RPC_RETRY_MAX_DELAY` — maximum backoff delay cap (default `30s`)
-- `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`). A UserOp whose transaction input does not decode is still indexed, without `target`/`calldata`.
+- `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`). A UserOp whose transaction input does not decode is still indexed, without `target`/`calldata`. So is one whose `execute` call sends ETH, because the row has no field for the amount.
 - `INDEXER_ALLOW_CURSOR_TRIM` — allow destructive trim when cursor is ahead of safe head (default `false`)
 
 #### Indexer API
@@ -238,7 +238,7 @@ The indexer listens on `PORT` (default `3001`).
 
 `total` counts every row that matches the filter, on every page. A page past the last row returns `data: []` with the real `total`. The response echoes the `limit` and `offset` that the server applied.
 
-The WebSocket feed sends one JSON text message per operation, in the same shape as a `data` item. When a client falls too far behind (more than 1024 queued messages), the server drops that client's queued messages and sends `{"type":"resync"}` instead. On `resync`, refetch the latest page through `GET /api/operations` and deduplicate by `userOpHash`. A client that stops reading is disconnected when a write to it times out after 5 seconds.
+The WebSocket feed sends one JSON text message per operation, in the same shape as a `data` item. When a client falls too far behind (more than 1024 queued messages), the server drops that client's queued messages and sends `{"type":"resync"}` instead. It sends the same message after it stores a reorg that dropped or moved operations. On `resync`, refetch the latest page through `GET /api/operations` and replace what you show with it. Deduplicate by `userOpHash` only between resyncs. A client that stops reading is disconnected when a write to it times out after 5 seconds.
 
 ### Makefile (all components)
 
@@ -323,7 +323,7 @@ After each step's title, bold text is text shown in the UI, without any trailing
 
 11. **Watch the indexer.** Open `http://localhost:5173/sepolia/indexer`. To watch your own UserOps arrive, open it in another tab before step 3. The status next to **Indexer Live Feed** reads **Live** while the WebSocket is open. It reads **Polling (REST)** while the page falls back to polling the REST API every 5 seconds. On open, the table loads the 50 newest UserOps the indexer has stored. It then adds each new UserOp from the feed at the top and keeps at most 200. On a busy EntryPoint, UserOps from earlier steps can already be outside those 50. To list them, call `GET /api/operations?sender=<account address>&limit=100` on the indexer. The default page size is 20 and the maximum is 100. Use `offset` for older pages. Your UserOps show your account in **Sender** and Pimlico's paymaster with a **Sponsored** badge. The step 3 UserOp also has a **Deployed** badge. Each row links the sender, block, and transaction to Etherscan. The stats tiles (**Total UserOps**, **Success Rate**, **Sponsored**, **Accounts Deployed**, and **Unique Senders**) refresh every 30 seconds and count every UserOp the indexer has stored. The indexer stores every UserOp that the shared Sepolia EntryPoint emits, not only yours. With no saved cursor it starts at `INDEXER_START_BLOCK`. Otherwise it resumes from the cursor. **Sponsored** is the share of those UserOps that named a paymaster, so it can be below 100%.
 
-12. **(Optional) Observe reorg resilience.** Kill the indexer mid-demo (`Ctrl-C` on `make indexer-dev` / `make dev`) and restart it. On boot it resumes from the persisted cursor. Once the safe head passes the cursor, it rewinds `INDEXER_REORG_WINDOW` blocks to re-index anything that might have reorged in that window. The feed catches back up without double-counting: `ReplaceEventsFromBlock` deletes every row from the start of the rewind upward, inserts the re-scanned blocks, and moves the cursor in one transaction, and the live feed only receives operations that transaction newly stored.
+12. **(Optional) Observe reorg resilience.** Kill the indexer mid-demo (`Ctrl-C` on `make indexer-dev` / `make dev`) and restart it. On boot it resumes from the persisted cursor. Once the safe head passes the cursor, it rewinds `INDEXER_REORG_WINDOW` blocks to re-index anything that might have reorged in that window. The feed catches back up without double-counting: `ReplaceEventsFromBlock` deletes every row from the start of the rewind upward, inserts the re-scanned blocks, and moves the cursor in one transaction, and the live feed only receives operations that transaction newly stored. When it dropped or moved some, the feed is told to reload its rows.
 
 ## Architecture Decisions
 
