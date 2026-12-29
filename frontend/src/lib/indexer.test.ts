@@ -173,3 +173,17 @@ it('keeps polling when polls from an earlier outage fail late', async () => {
 	await settle();
 	expect(feed.status).toBe('polling');
 });
+
+it('keeps polling when a later poll of the same outage has been answered', async () => {
+	FakeSocket.last.close();
+	await settle();
+	held = [];
+	await vi.advanceTimersByTimeAsync(15_000);
+	const late = held;
+	held = null;
+	await vi.advanceTimersByTimeAsync(5_000);
+	broken = true;
+	late.forEach((release) => release());
+	await settle();
+	expect(feed.status).toBe('polling');
+});

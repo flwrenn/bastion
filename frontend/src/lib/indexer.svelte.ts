@@ -226,7 +226,7 @@ class IndexerFeed {
 		try {
 			const res = await fetch(`${indexerUrl()}/api/operations?limit=${PAGE_SIZE}`, { signal });
 			if (!res.ok) {
-				this.trackPollFailure(outage);
+				this.trackPollFailure(seq, outage);
 				return;
 			}
 			this.pollFailures = 0;
@@ -238,14 +238,15 @@ class IndexerFeed {
 			// Check the captured signal, not this.abort, to avoid races with
 			// rapid disconnect/connect replacing the controller.
 			if (!signal?.aborted) {
-				this.trackPollFailure(outage);
+				this.trackPollFailure(seq, outage);
 			}
 		}
 	}
 
-	private trackPollFailure(outage: number) {
-		// A failure says nothing once the WebSocket is back, even if it closed again since.
-		if (this.pollTimer === null || outage !== this.outage) return;
+	private trackPollFailure(seq: number, outage: number) {
+		// A failure says nothing once a later page has arrived, or once the WebSocket
+		// is back, even if it closed again since.
+		if (seq < this.pageFloor || this.pollTimer === null || outage !== this.outage) return;
 		this.pollFailures++;
 		if (this.pollFailures >= MAX_POLL_FAILURES) {
 			// Stop hammering a dead REST API, but keep the WS reconnect loop
