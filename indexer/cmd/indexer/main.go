@@ -92,6 +92,7 @@ func run() error {
 	// WebSocket live feed — broadcasts new operations to connected clients.
 	hub := api.NewHub()
 	svc.OnOperationsIndexed = hub.Broadcast
+	svc.OnOperationsWithdrawn = hub.Resync
 
 	workerResultCh := make(chan error, 1)
 	go func() {

@@ -122,6 +122,7 @@ func runReorgHistory(t *testing.T, pool *pgxpool.Pool, seed uint64, stats *prope
 	service := newChainService(t, h.chain.serve(), pool, h.cfg)
 	var broadcasts broadcastLog
 	service.OnOperationsIndexed = broadcasts.record
+	service.OnOperationsWithdrawn = broadcasts.withdraw
 	stats.histories++
 
 	steps := 20 + rng.IntN(10)
@@ -338,6 +339,13 @@ func (h *reorgHistory) pass(ctx context.Context, pool *pgxpool.Pool, service *Se
 	slices.Sort(added)
 	if !slices.Equal(reported, added) {
 		t.Errorf("I3: reported %v, but the pass added %v", reported, added)
+	}
+
+	gone := slices.ContainsFunc(beforeRows["user_operations"], func(line string) bool {
+		return !slices.Contains(afterRows["user_operations"], line)
+	})
+	if withdrawn := broadcasts.takeWithdrawn(); withdrawn != gone {
+		t.Errorf("I3: withdrawal reported = %v, but the pass dropped or moved a row = %v", withdrawn, gone)
 	}
 
 	// I4.

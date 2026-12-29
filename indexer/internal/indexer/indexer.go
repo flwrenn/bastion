@@ -34,6 +34,11 @@ type Service struct {
 	// once: a commit whose acknowledgement is lost is not reported. It is
 	// safe to leave nil.
 	OnOperationsIndexed func([]db.UserOperation)
+	// OnOperationsWithdrawn is called after a commit that dropped or moved an
+	// operation reported before. Whoever shows operations has to read them
+	// again. It runs after OnOperationsIndexed for the same commit, and is safe
+	// to leave nil.
+	OnOperationsWithdrawn func()
 }
 
 // cachedBlockTimestamp is keyed by block hash, so a reorged block at the same
@@ -400,9 +405,11 @@ func (s *Service) indexOnce(ctx context.Context) error {
 			// leave nothing to rescan until the chain grows back.
 			slog.Warn("cursor ahead of safe head, which is below the start block; deleting all rows",
 				"cursor", cursor, "safe_head", safeHead, "start_block", s.cfg.StartBlock)
-			if _, err := db.ReplaceEventsFromBlock(ctx, s.pool, s.cfg.StateKey, safeHead+1, safeHead, nil, nil, nil); err != nil {
+			changes, err := db.ReplaceEventsFromBlock(ctx, s.pool, s.cfg.StateKey, safeHead+1, safeHead, nil, nil, nil)
+			if err != nil {
 				return fmt.Errorf("trim rows above safe head %d: %w", safeHead, err)
 			}
+			s.report(changes)
 			return nil
 		}
 		// One transaction deletes every row from `from` up, including those
@@ -844,7 +851,7 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		}
 	}
 
-	added, err := db.ReplaceEventsFromBlock(
+	changes, err := db.ReplaceEventsFromBlock(
 		ctx,
 		s.pool,
 		s.cfg.StateKey,
@@ -863,16 +870,22 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		"from", fromBlock,
 		"to", toBlock,
 		"user_ops", len(operations),
-		"new_user_ops", len(added),
+		"new_user_ops", len(changes.Added),
 		"deployments", len(deployments),
 		"reverts", len(reverts),
 	)
 
-	if len(added) > 0 && s.OnOperationsIndexed != nil {
-		s.OnOperationsIndexed(added)
-	}
-
+	s.report(changes)
 	return nil
+}
+
+func (s *Service) report(changes db.Changes) {
+	if len(changes.Added) > 0 && s.OnOperationsIndexed != nil {
+		s.OnOperationsIndexed(changes.Added)
+	}
+	if changes.Withdrawn && s.OnOperationsWithdrawn != nil {
+		s.OnOperationsWithdrawn()
+	}
 }
 
 func (s *Service) loadTransactionOperationMeta(ctx context.Context, logs []rpcLog) (map[string]map[string][]operationMeta, error) {

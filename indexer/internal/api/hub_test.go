@@ -174,6 +174,14 @@ func TestServeWSEndToEnd(t *testing.T) {
 	if resp.Nonce != "42" {
 		t.Fatalf("nonce = %q, want 42", resp.Nonce)
 	}
+
+	hub.Resync()
+	if _, msg, err = conn.Read(ctx); err != nil {
+		t.Fatalf("read resync: %v", err)
+	}
+	if string(msg) != `{"type":"resync"}` {
+		t.Fatalf("message = %s, want the resync message", msg)
+	}
 }
 
 func TestServeWSMultipleMessages(t *testing.T) {
