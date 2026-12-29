@@ -205,14 +205,14 @@ Optional indexer env vars:
 
 - `WS_RPC_URL` — WebSocket RPC endpoint for `eth_subscribe` new-head triggers (falls back to poll-only when unset)
 - `ENTRYPOINT` — override EntryPoint address (default: canonical v0.7)
-- `INDEXER_BATCH_SIZE` — max block span per `eth_getLogs` batch (default `500`). When a provider refuses a span, the indexer halves it until the call goes through. Free plans can allow as few as 10 blocks; set that number here to skip the refused calls
+- `INDEXER_BATCH_SIZE` — max block span per `eth_getLogs` batch (default `500`). When a provider refuses a span, the indexer halves it until the call goes through, and gives up on the pass if it refuses a single block. Free plans can allow as few as 10 blocks; set that number here to skip the refused calls
 - `INDEXER_CONFIRMATIONS` — confirmation lag before indexing (default `3`)
 - `INDEXER_REORG_WINDOW` — blocks below the cursor rescanned whenever the safe head has moved past it (default = confirmations)
 - `INDEXER_POLL_INTERVAL` — polling interval (default `4s`)
 - `INDEXER_REQUEST_TIMEOUT` — per-RPC request timeout (default `15s`). With `WS_RPC_URL` set, it is also the time between pings on the new-head subscription and the time allowed for each reply; a peer that stops answering is dropped and reconnected
 - `INDEXER_RPC_CONCURRENCY` — max concurrent RPC calls for tx/block enrichment (default `8`)
 - `INDEXER_RPC_RESPONSE_MAX_BYTES` — max RPC response size before adaptive range splitting (default `8388608`)
-- `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`). Network errors, HTTP `429` and `5xx`, and rate-limit error codes are retried. After any other failure the pass stops, and the next poll picks up from the saved cursor
+- `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`). Network errors, HTTP `429` and `5xx`, and rate-limit error codes are retried. Other failures end the pass, except a refused `eth_getLogs` span (see `INDEXER_BATCH_SIZE`). The next poll picks up from the saved cursor
 - `INDEXER_RPC_RETRY_BASE_DELAY` — initial backoff delay between retries (default `500ms`)
 - `INDEXER_RPC_RETRY_MAX_DELAY` — maximum backoff delay cap (default `30s`)
 - `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`). A UserOp whose transaction input does not decode is still indexed, without `target`/`calldata`. So is one whose `execute` call sends ETH, because the row has no field for the amount.
@@ -238,7 +238,7 @@ The indexer listens on `PORT` (default `3001`).
 
 `total` counts every row that matches the filter, on every page. A page past the last row returns `data: []` with the real `total`. The response echoes the `limit` and `offset` that the server applied.
 
-The WebSocket feed sends one JSON text message per operation, in the same shape as a `data` item. When a client falls too far behind (more than 1024 queued messages), the server drops that client's queued messages and sends `{"type":"resync"}` instead. It sends the same message after it stores a reorg that dropped or moved operations. On `resync`, refetch the latest page through `GET /api/operations` and replace what you show with it. Deduplicate by `userOpHash` only between resyncs. A client that stops reading is disconnected when a write to it times out after 5 seconds.
+The WebSocket feed sends one JSON text message per operation, in the same shape as a `data` item. When a client falls too far behind (more than 1024 queued messages), the server drops that client's queued messages and sends `{"type":"resync"}` instead. It sends the same message after a rescan that dropped or changed stored operations, as a reorg does. On `resync`, refetch the latest page through `GET /api/operations` and replace what you show with it. Deduplicate by `userOpHash` only between resyncs. A client that stops reading is disconnected when a write to it times out after 5 seconds.
 
 ### Makefile (all components)
 

@@ -41,6 +41,7 @@ type retryConfig struct {
 
 type rpcClient struct {
 	url              string
+	redactor         *strings.Replacer
 	maxResponseBytes int64
 	httpClient       *http.Client
 	retry            retryConfig
@@ -115,9 +116,10 @@ func (e *jsonRPCCallError) Error() string {
 
 // --- Client ---
 
-func newRPCClient(url string, maxResponseBytes int64, retry retryConfig) *rpcClient {
+func newRPCClient(rpcURL string, maxResponseBytes int64, retry retryConfig) *rpcClient {
 	return &rpcClient{
-		url:              url,
+		url:              rpcURL,
+		redactor:         newKeyRedactor(rpcURL),
 		maxResponseBytes: maxResponseBytes,
 		httpClient:       &http.Client{Timeout: 0},
 		retry:            retry,
@@ -163,7 +165,7 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 			method:     method,
 			statusCode: httpResp.StatusCode,
 			retryAfter: parseRetryAfter(httpResp.Header.Get("Retry-After")),
-			body:       truncateErrorBody(body),
+			body:       truncateErrorBody([]byte(c.redactor.Replace(string(body)))),
 		}
 	}
 
@@ -176,7 +178,7 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 		return &jsonRPCCallError{
 			method:  method,
 			code:    rpcResp.Error.Code,
-			message: rpcResp.Error.Message,
+			message: c.redactor.Replace(rpcResp.Error.Message),
 		}
 	}
 
@@ -189,6 +191,26 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 	}
 
 	return nil
+}
+
+// minAPIKeyLength is below any provider's key and above the words of a URL, such
+// as "ethereum" or "sepolia".
+const minAPIKeyLength = 16
+
+// newKeyRedactor hides the parts of the URL that can be an API key. A provider's
+// error can repeat the path it was called at.
+func newKeyRedactor(rpcURL string) *strings.Replacer {
+	var pairs []string
+	if parsed, err := url.Parse(rpcURL); err == nil {
+		for _, part := range strings.FieldsFunc(parsed.RequestURI(), func(r rune) bool {
+			return strings.ContainsRune("/?&=", r)
+		}) {
+			if len(part) >= minAPIKeyLength {
+				pairs = append(pairs, part, "[redacted]")
+			}
+		}
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 // withoutURL drops the URL that net/http and net/url put in their errors.

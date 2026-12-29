@@ -90,7 +90,8 @@ type Changes struct {
 	// Added holds the operations whose stored form is new.
 	Added []UserOperation
 	// Withdrawn is set when a form stored before is gone: a reorg or a cursor
-	// trim dropped the operation, or moved it, which also adds its new form.
+	// trim dropped the operation, or a rescan stored it differently, which also
+	// adds its new form.
 	Withdrawn bool
 }
 
