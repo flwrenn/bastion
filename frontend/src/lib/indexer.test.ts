@@ -164,11 +164,10 @@ it('keeps polling when polls from an earlier outage fail late', async () => {
 	await settle();
 	held = [];
 	await vi.advanceTimersByTimeAsync(15_000);
-	const late = held;
-	held = null;
+	const late = [...held];
+	// The socket is back only for a moment, so no page has arrived since.
 	FakeSocket.last.onopen?.();
 	FakeSocket.last.close();
-	await settle();
 	broken = true;
 	late.forEach((release) => release());
 	await settle();

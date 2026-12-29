@@ -77,6 +77,8 @@ class IndexerFeed {
 	private statsTimer: ReturnType<typeof setInterval> | null = null;
 	private abort: AbortController | null = null;
 	private pollFailures = 0;
+	/** Number of the latest time that polling took over from the WebSocket. */
+	private outage = 0;
 	private statsFailures = 0;
 	private reconnectDelay = RECONNECT_DELAY;
 	/**
@@ -204,6 +206,7 @@ class IndexerFeed {
 	private startPolling() {
 		if (this.pollTimer !== null) return;
 		this.pollFailures = 0;
+		this.outage++;
 		this.status = 'polling';
 		this.poll();
 		this.pollTimer = setInterval(() => this.poll(), POLL_INTERVAL);
@@ -218,11 +221,12 @@ class IndexerFeed {
 
 	private async poll() {
 		const signal = this.abort?.signal;
+		const outage = this.outage;
 		const seq = ++this.pageSeq;
 		try {
 			const res = await fetch(`${indexerUrl()}/api/operations?limit=${PAGE_SIZE}`, { signal });
 			if (!res.ok) {
-				this.trackPollFailure(seq);
+				this.trackPollFailure(outage);
 				return;
 			}
 			this.pollFailures = 0;
@@ -234,14 +238,14 @@ class IndexerFeed {
 			// Check the captured signal, not this.abort, to avoid races with
 			// rapid disconnect/connect replacing the controller.
 			if (!signal?.aborted) {
-				this.trackPollFailure(seq);
+				this.trackPollFailure(outage);
 			}
 		}
 	}
 
-	private trackPollFailure(seq: number) {
-		// A failure says nothing once the WebSocket is back or a later page has arrived.
-		if (this.pollTimer === null || seq < this.pageFloor) return;
+	private trackPollFailure(outage: number) {
+		// A failure says nothing once the WebSocket is back, even if it closed again since.
+		if (this.pollTimer === null || outage !== this.outage) return;
 		this.pollFailures++;
 		if (this.pollFailures >= MAX_POLL_FAILURES) {
 			// Stop hammering a dead REST API, but keep the WS reconnect loop
