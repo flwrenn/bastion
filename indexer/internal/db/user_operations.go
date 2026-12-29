@@ -108,7 +108,7 @@ type Changes struct {
 //
 // It returns what a client would see change. An operation stored before with the
 // same transaction, log index, block, timestamp, outcome, revert reason, target,
-// and calldata is not part of it.
+// calldata, and deployment flag is not part of it.
 func ReplaceEventsFromBlock(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -158,7 +158,8 @@ func ReplaceEventsFromBlock(
 		DELETE FROM user_operations
 		WHERE block_number >= $1 OR user_op_hash = ANY($2)
 		RETURNING user_op_hash, tx_hash, log_index, block_number, block_timestamp,
-			success, actual_gas_cost::text, actual_gas_used::text, target, calldata
+			success, actual_gas_cost::text, actual_gas_used::text, target, calldata,
+			EXISTS (SELECT 1 FROM account_deployments d WHERE d.user_op_hash = user_operations.user_op_hash)
 	`, from, hashes)
 	if err != nil {
 		return Changes{}, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
@@ -169,6 +170,7 @@ func ReplaceEventsFromBlock(
 		if err := rows.Scan(
 			&op.UserOpHash, &op.TxHash, &op.LogIndex, &op.BlockNumber, &op.BlockTimestamp,
 			&op.Success, &op.ActualGasCost, &op.ActualGasUsed, &op.Target, &op.Calldata,
+			&op.AccountDeployed,
 		); err != nil {
 			rows.Close()
 			return Changes{}, fmt.Errorf("scan deleted user_operation: %w", err)
@@ -212,7 +214,7 @@ func ReplaceEventsFromBlock(
 
 	replaced := make(map[string]struct{}, len(deleted))
 	for _, op := range deleted {
-		replaced[inclusionKey(op, deletedReasons[string(op.UserOpHash)])] = struct{}{}
+		replaced[inclusionKey(op, deletedReasons[string(op.UserOpHash)], op.AccountDeployed)] = struct{}{}
 	}
 
 	// Batch-upsert each table.
@@ -317,9 +319,14 @@ func ReplaceEventsFromBlock(
 	for i := range reverts {
 		reasons[string(reverts[i].UserOpHash)] = reverts[i].RevertReason
 	}
+	deployed := make(map[string]bool, len(deployments))
+	for i := range deployments {
+		deployed[string(deployments[i].UserOpHash)] = true
+	}
 	var changes Changes
 	for i := range operations {
-		key := inclusionKey(operations[i], reasons[string(operations[i].UserOpHash)])
+		hash := string(operations[i].UserOpHash)
+		key := inclusionKey(operations[i], reasons[hash], deployed[hash])
 		if _, ok := replaced[key]; ok {
 			delete(replaced, key)
 		} else {
@@ -350,11 +357,11 @@ func LowestStoredBlockBelow(ctx context.Context, pool *pgxpool.Pool, hashes [][]
 	return uint64(*lowest), true, nil
 }
 
-func inclusionKey(op UserOperation, revertReason []byte) string {
+func inclusionKey(op UserOperation, revertReason []byte, deployed bool) string {
 	return fmt.Sprintf(
-		"%x/%x/%d/%d/%d/%t/%s/%s/%x/%x/%x",
+		"%x/%x/%d/%d/%d/%t/%s/%s/%x/%x/%x/%t",
 		op.UserOpHash, op.TxHash, op.LogIndex, op.BlockNumber, op.BlockTimestamp,
-		op.Success, op.ActualGasCost, op.ActualGasUsed, revertReason, op.Target, op.Calldata,
+		op.Success, op.ActualGasCost, op.ActualGasUsed, revertReason, op.Target, op.Calldata, deployed,
 	)
 }
 

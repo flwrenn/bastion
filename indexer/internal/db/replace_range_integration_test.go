@@ -129,6 +129,23 @@ func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T)
 		t.Fatalf("replace range with enrichment: %v", err)
 	}
 	assertOperations(t, "added after enrichment", changes.Added, "op-moved")
+
+	// So does the flag for the deployment of the account.
+	changes, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, enriched}, []AccountDeployment{rangeDeployment(enriched)}, []UserOperationRevert{failed})
+	if err != nil {
+		t.Fatalf("replace range with a deployment: %v", err)
+	}
+	assertOperations(t, "added after a deployment", changes.Added, "op-moved")
+	if !changes.Withdrawn {
+		t.Error("the row without the deployment flag was not reported as withdrawn")
+	}
+	changes, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, enriched}, []AccountDeployment{rangeDeployment(enriched)}, []UserOperationRevert{failed})
+	if err != nil {
+		t.Fatalf("replace range with nothing new: %v", err)
+	}
+	if len(changes.Added) != 0 || changes.Withdrawn {
+		t.Errorf("a rescan that changed nothing reported %+v", changes)
+	}
 }
 
 // A reorg usually re-includes the same UserOperation in a different

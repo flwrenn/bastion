@@ -56,6 +56,11 @@ func New(cfg Config, pool *pgxpool.Pool) (*Service, error) {
 	if cfg.RPCURL == "" {
 		return nil, fmt.Errorf("RPCURL is required")
 	}
+	rpcURL, err := normalizeEndpoint(cfg.RPCURL, "http", "https")
+	if err != nil {
+		return nil, fmt.Errorf("RPCURL: %w", err)
+	}
+	cfg.RPCURL = rpcURL
 	if cfg.PollInterval <= 0 {
 		return nil, fmt.Errorf("PollInterval must be greater than 0")
 	}
@@ -100,7 +105,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Service, error) {
 		return nil, fmt.Errorf("pool is required")
 	}
 	if cfg.WSURL != "" {
-		normalizedWSURL, err := normalizeWebSocketURL(cfg.WSURL)
+		normalizedWSURL, err := normalizeEndpoint(cfg.WSURL, "ws", "wss")
 		if err != nil {
 			return nil, fmt.Errorf("normalize WSURL: %w", err)
 		}
@@ -213,7 +218,7 @@ func (s *Service) runHeadSubscriptionLoop(ctx context.Context, wakeCh chan<- str
 			if s.cfg.WSURL == "" {
 				return
 			}
-			slog.Warn("head subscription connect failed; retrying", "err", redactWebSocketURLError(err, s.cfg.WSURL))
+			slog.Warn("head subscription connect failed; retrying", "err", hideKeyIn(err, s.cfg.WSURL))
 			if !sleepContext(ctx, s.subscriptionBackoff()) {
 				return
 			}
@@ -233,7 +238,7 @@ func (s *Service) runHeadSubscriptionLoop(ctx context.Context, wakeCh chan<- str
 		}
 
 		if err != nil {
-			slog.Warn("head subscription disconnected; reconnecting", "err", redactWebSocketURLError(err, s.cfg.WSURL))
+			slog.Warn("head subscription disconnected; reconnecting", "err", hideKeyIn(err, s.cfg.WSURL))
 		}
 		if !sleepContext(ctx, s.subscriptionBackoff()) {
 			return
@@ -263,38 +268,6 @@ func websocketLogEndpoint(wsURL string) string {
 	}
 
 	return scheme + "://" + parsed.Host
-}
-
-func redactWebSocketURLError(err error, wsURL string) error {
-	if err == nil {
-		return nil
-	}
-	if wsURL == "" {
-		return err
-	}
-
-	errText := err.Error()
-
-	endpoint := websocketLogEndpoint(wsURL)
-	redacted := strings.ReplaceAll(errText, wsURL, endpoint)
-	if redacted == errText {
-		return err
-	}
-
-	return &redactedWebSocketError{message: redacted, cause: err}
-}
-
-type redactedWebSocketError struct {
-	message string
-	cause   error
-}
-
-func (e *redactedWebSocketError) Error() string {
-	return e.message
-}
-
-func (e *redactedWebSocketError) Unwrap() error {
-	return e.cause
 }
 
 func (s *Service) subscriptionBackoff() time.Duration {
