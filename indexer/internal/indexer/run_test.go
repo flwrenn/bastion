@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,36 @@ func TestRunReturnsNilWhenContextCancelledBeforeInitialIteration(t *testing.T) {
 
 	if err := svc.Run(ctx); err != nil {
 		t.Fatalf("expected nil error on canceled context, got %v", err)
+	}
+}
+
+// The first pass can cover the whole history, so one fault in it is as likely
+// to be transient as any later one.
+func TestRunRetriesFailedFirstPass(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	passes := 0
+	svc := &Service{
+		cfg:  Config{PollInterval: time.Millisecond},
+		pool: &pgxpool.Pool{},
+		rpc:  &rpcClient{},
+		indexOnceFunc: func(context.Context) error {
+			passes++
+			if passes == 1 {
+				return errors.New("the node did not answer")
+			}
+			cancel()
+			return nil
+		},
+	}
+
+	if err := svc.Run(ctx); err != nil {
+		t.Fatalf("Run stopped on a failed first pass: %v", err)
+	}
+	if passes != 2 {
+		t.Fatalf("passes = %d, want 2", passes)
 	}
 }
 

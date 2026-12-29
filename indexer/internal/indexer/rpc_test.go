@@ -77,6 +77,26 @@ func TestRPCCallTruncatesHTTPErrorBody(t *testing.T) {
 	}
 }
 
+// Providers put the API key in the URL, and these errors go to the log.
+func TestRPCErrorsOmitTheURL(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.NotFoundHandler())
+	unreachable := server.URL + "/v2/api-key"
+	server.Close()
+
+	for _, url := range []string{unreachable, "http://bad host/v2/api-key"} {
+		client := newRPCClient(url, 1024, retryConfig{MaxAttempts: 1, RequestTimeout: time.Second})
+		_, err := client.latestBlockNumber(context.Background())
+		if err == nil {
+			t.Fatalf("%s: expected an error", url)
+		}
+		if strings.Contains(err.Error(), "api-key") {
+			t.Errorf("the error shows the API key: %v", err)
+		}
+	}
+}
+
 func TestBackoffDelayIsOverflowSafe(t *testing.T) {
 	t.Parallel()
 
