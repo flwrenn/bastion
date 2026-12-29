@@ -64,7 +64,8 @@ export interface IndexerStats {
  *   $effect(() => { feed.connect(); return () => feed.disconnect(); });
  */
 class IndexerFeed {
-	operations = $state<UserOperation[]>([]);
+	/** Newest first. Replaced as a whole, never changed in place. */
+	operations = $state.raw<UserOperation[]>([]);
 	stats = $state<IndexerStats | null>(null);
 	status = $state<FeedStatus>('disconnected');
 	/** Counts the pages of operations received, so a view can tell a recovery from a retry. */
@@ -85,22 +86,28 @@ class IndexerFeed {
 	private resyncing = false;
 	/** Number of the latest REST page request. */
 	private pageSeq = 0;
+	/** For a row that came over the WebSocket, `pageSeq` at the time. */
+	private arrivedAt = new WeakMap<UserOperation, number>();
 	/**
 	 * Pages from requests numbered below this are dropped: they began before a
 	 * disconnect, the latest resync, or the latest page shown.
 	 */
 	private pageFloor = 0;
 
-	/** Open the WebSocket connection and load initial data from REST. */
+	/**
+	 * Open the WebSocket connection and load initial data from REST. A page calls
+	 * this in an effect, which must not run again when what it reads here changes.
+	 */
 	connect() {
-		this.disconnect(); // Idempotent — tear down any previous session first.
-		this.abort = new AbortController();
-		this.reconnectDelay = RECONNECT_DELAY;
-		this.status = 'connecting';
-		// A page calls this in an effect, which would reconnect on every new row if it tracked them.
-		untrack(() => this.refresh());
-		this.openWS();
-		this.startStatsRefresh();
+		untrack(() => {
+			this.disconnect(); // Idempotent — tear down any previous session first.
+			this.abort = new AbortController();
+			this.reconnectDelay = RECONNECT_DELAY;
+			this.status = 'connecting';
+			this.refresh();
+			this.openWS();
+			this.startStatsRefresh();
+		});
 	}
 
 	/** Tear down all connections and timers. */
@@ -152,7 +159,9 @@ class IndexerFeed {
 					this.pageFloor = this.pageSeq + 1;
 					this.refresh();
 				} else if (typeof msg.userOpHash === 'string') {
-					this.addOperation(msg as UserOperation);
+					const op = msg as UserOperation;
+					this.arrivedAt.set(op, this.pageSeq);
+					this.addOperation(op);
 				}
 			};
 
@@ -210,7 +219,6 @@ class IndexerFeed {
 	private async poll() {
 		const signal = this.abort?.signal;
 		const seq = ++this.pageSeq;
-		const shown = this.shownHashes();
 		try {
 			const res = await fetch(`${indexerUrl()}/api/operations?limit=${PAGE_SIZE}`, { signal });
 			if (!res.ok) {
@@ -220,7 +228,7 @@ class IndexerFeed {
 			this.pollFailures = 0;
 			this.startStatsRefresh(); // REST is alive — restart stats if stopped.
 			const body: { data: UserOperation[] } = await res.json();
-			if (seq >= this.pageFloor) this.applyLatest(body.data, seq, shown);
+			if (seq >= this.pageFloor) this.applyLatest(body.data, seq);
 		} catch {
 			// Ignore AbortError from disconnect(); track real failures.
 			// Check the captured signal, not this.abort, to avoid races with
@@ -232,6 +240,7 @@ class IndexerFeed {
 	}
 
 	private trackPollFailure() {
+		if (this.pollTimer === null) return; // The WebSocket is back. A late failure says nothing.
 		this.pollFailures++;
 		if (this.pollFailures >= MAX_POLL_FAILURES) {
 			// Stop hammering a dead REST API, but keep the WS reconnect loop
@@ -262,32 +271,29 @@ class IndexerFeed {
 	private async refresh() {
 		const seq = ++this.pageSeq;
 		const ws = this.ws;
-		const shown = this.shownHashes();
 		const page = await this.fetchLatest();
 		if (seq < this.pageFloor) return;
 		if (page === null) {
 			if (this.resyncing && ws !== null && ws === this.ws) ws.close();
 			return;
 		}
-		this.applyLatest(page, seq, shown);
-	}
-
-	private shownHashes(): Set<string> {
-		return new Set(this.operations.map((o) => o.userOpHash));
+		this.applyLatest(page, seq);
 	}
 
 	/**
 	 * Show a page of the newest operations. It decides every row it reaches down to,
-	 * because a reorg can drop or move operations with no message to say so. Rows that
-	 * were not `shown` when it was asked for are newer than it, and stay.
+	 * because a reorg can drop or move operations with no message to say so. Only rows
+	 * that came over the WebSocket after it was asked for are newer than it, and stay.
 	 */
-	private applyLatest(page: UserOperation[], seq: number, shown: Set<string>) {
+	private applyLatest(page: UserOperation[], seq: number) {
 		const oldest = page.length < PAGE_SIZE ? undefined : page.at(-1);
+		const isNewer = (o: UserOperation) => (this.arrivedAt.get(o) ?? -1) >= seq;
 		this.operations = this.operations.filter((o) =>
-			oldest && isBelow(o, oldest) ? !this.resyncing : !shown.has(o.userOpHash)
+			oldest && isBelow(o, oldest) ? !this.resyncing : isNewer(o)
 		);
+		const newer = new Set(this.operations.filter(isNewer).map((o) => o.userOpHash));
 		for (const op of page) {
-			this.addOperation(op);
+			if (!newer.has(op.userOpHash)) this.addOperation(op);
 		}
 		if (this.resyncing) {
 			this.resyncing = false;
@@ -342,14 +348,13 @@ class IndexerFeed {
 	// --- shared ---
 
 	/**
-	 * Insert newest-first by chain position. REST pages and live messages
-	 * interleave (initial load, resync, polling), so arrival order is not
-	 * chain order.
+	 * Insert newest-first by chain position, in place of any row for the same
+	 * operation. REST pages and live messages interleave (initial load, resync,
+	 * polling), so arrival order is not chain order.
 	 */
 	private addOperation(op: UserOperation) {
-		if (this.operations.some((o) => o.userOpHash === op.userOpHash)) return;
-		const at = this.operations.findIndex((o) => isBelow(o, op));
-		const next = [...this.operations];
+		const next = this.operations.filter((o) => o.userOpHash !== op.userOpHash);
+		const at = next.findIndex((o) => isBelow(o, op));
 		next.splice(at === -1 ? next.length : at, 0, op);
 		this.operations = next.slice(0, MAX_OPERATIONS);
 	}

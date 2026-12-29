@@ -37,20 +37,17 @@ const KNOWN_ERRORS: Abi = [...SmartAccountAbi, ...SmartAccountFactoryAbi, ...Fau
 /** Revert data in words: a message, the name of an error of ours, or else the bytes as they are. */
 export function formatRevertReason(data: Hex | undefined): string {
 	if (!data || data === '0x') return '';
-	let text: string | null = null;
+	let text: string;
 	try {
 		const { errorName, args = [] } = decodeErrorResult({ abi: KNOWN_ERRORS, data });
 		text = errorName === 'Error' ? String(args[0]) : `${errorName}(${args.join(', ')})`;
 	} catch {
 		// Neither a standard error nor one of ours. Some contracts revert with bare text.
-		try {
-			text = new TextDecoder('utf-8', { fatal: true }).decode(hexToBytes(data));
-		} catch {
-			// Not text either.
-		}
+		text = new TextDecoder().decode(hexToBytes(data));
 	}
-	// eslint-disable-next-line no-control-regex -- these would garble the row
-	return text && !/[\x00-\x08\x0e-\x1f]/.test(text) ? text : data;
+	// Control characters would garble the row, and U+FFFD stands for bytes that are not text.
+	// eslint-disable-next-line no-control-regex
+	return /[\x00-\x08\x0e-\x1f\ufffd]/.test(text) ? data : text;
 }
 
 /** Truncates a hex string: 0xabcd…ef12 */
