@@ -24,7 +24,9 @@ func TestProviderRangeLimitIntegration(t *testing.T) {
 				chain.appendBlock([]fakeTx{{hash: fmt.Sprintf("tx-%d", i), ops: []fakeOp{deployedOp(fmt.Sprintf("op-%d", i))}}})
 			}
 			chain.maxLogBlocks = 10
+			refusals := 0
 			chain.refuseWideLogs = func(w http.ResponseWriter, _ *http.Request) {
+				refusals++
 				w.WriteHeader(answer.status)
 				fmt.Fprint(w, answer.body)
 			}
@@ -34,7 +36,34 @@ func TestProviderRangeLimitIntegration(t *testing.T) {
 				t.Fatalf("index 40 blocks, 10 at a time: %v", err)
 			}
 			assertMatchesChain(t, pool, chain, 0)
+			if refusals != 3 {
+				t.Errorf("refusals = %d, want one each for 41, 21 and 11 blocks", refusals)
+			}
 		})
+	}
+}
+
+// A few blocks full of logs must not make the indexer ask for the empty ones
+// around them one at a time.
+func TestDenseBlocksLeaveOtherRangesWideIntegration(t *testing.T) {
+	pool := reorgTestPool(t)
+	chain := newFakeChain(t)
+	for i := range 2 {
+		tx := fakeTx{hash: fmt.Sprintf("tx-%d", i)}
+		for j := range 9 {
+			tx.ops = append(tx.ops, fakeOp{hash: fmt.Sprintf("op-%d-%d", i, j), success: true})
+		}
+		chain.appendBlock([]fakeTx{tx})
+	}
+	chain.mineEmpty(253)
+
+	service := newChainService(t, chain.serve(), pool, chainServiceConfig{batch: 256, window: 3, responseMax: 12_000})
+	if err := service.indexOnce(t.Context()); err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	assertMatchesChain(t, pool, chain, 0)
+	if calls := len(chain.getLogsRanges); calls > 20 {
+		t.Errorf("256 blocks took %d eth_getLogs calls, want about two for each halving", calls)
 	}
 }
 

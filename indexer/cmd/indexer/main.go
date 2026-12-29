@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -23,6 +25,17 @@ func main() {
 	}
 }
 
+// loadEnvFile sets the variables of a file. Its errors never quote the file,
+// which holds keys: the parser's own repeat everything after a mistake.
+func loadEnvFile(path string) error {
+	err := godotenv.Overload(path)
+	var pathErr *fs.PathError
+	if err == nil || errors.As(err, &pathErr) {
+		return err
+	}
+	return errors.New("a line is not NAME=value, or a quote is not closed")
+}
+
 func run() error {
 	// Load .env from the current or parent directory, if present. Missing file
 	// is not fatal — production and CI supply env vars through other means.
@@ -35,7 +48,7 @@ func run() error {
 	// currently says and cause confusing "why is my new value not picked up"
 	// debugging sessions.
 	for _, path := range []string{".env", "../.env"} {
-		err := godotenv.Overload(path)
+		err := loadEnvFile(path)
 		if err == nil {
 			slog.Info("loaded env file", "path", path)
 			break

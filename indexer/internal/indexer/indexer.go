@@ -541,18 +541,34 @@ func (s *Service) validateInitialBackfillConfig(hasCursor bool) error {
 }
 
 // fetchLogs reads the EntryPoint logs of [fromBlock, toBlock] in requests of
-// at most BatchSize blocks. It halves the requests when a response is too large
-// or the provider refuses one, because providers limit the range of a request
-// and share no error code that says so.
+// at most BatchSize blocks.
 func (s *Service) fetchLogs(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
 	var logs []rpcLog
-	width := s.cfg.BatchSize
-	for from := fromBlock; ; {
-		to := toBlock
-		if toBlock-from >= width {
-			to = from + width - 1
+	refused := uint64(math.MaxUint64)
+	for chunkFrom := fromBlock; ; {
+		chunkTo := chunkFrom + s.cfg.BatchSize - 1
+		if chunkTo > toBlock || chunkTo < chunkFrom {
+			chunkTo = toBlock
 		}
-		chunk, err := s.rpc.getLogs(
+		chunk, err := s.fetchLogChunk(ctx, chunkFrom, chunkTo, &refused)
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, chunk...)
+		if chunkTo == toBlock {
+			return logs, nil
+		}
+		chunkFrom = chunkTo + 1
+	}
+}
+
+// fetchLogChunk halves the range when its response is too large, or when the
+// provider refuses it. Providers limit the range of a request and share no error
+// code that says so. refused is the narrowest toBlock-fromBlock refused so far:
+// a range as wide is halved without asking again.
+func (s *Service) fetchLogChunk(ctx context.Context, fromBlock uint64, toBlock uint64, refused *uint64) ([]rpcLog, error) {
+	if toBlock-fromBlock < *refused {
+		logs, err := s.rpc.getLogs(
 			ctx,
 			s.entryPoint,
 			[]string{
@@ -560,23 +576,30 @@ func (s *Service) fetchLogs(ctx context.Context, fromBlock uint64, toBlock uint6
 				accountDeployedTopic,
 				userOperationRevertReasonTopic,
 			},
-			from,
-			to,
+			fromBlock,
+			toBlock,
 		)
-		if err != nil {
-			if from < to && (isRPCResponseTooLarge(err) || isRPCRefusal(err)) {
-				width = (to - from + 1) / 2
-				slog.Debug("eth_getLogs refused; narrowing the range", "from", from, "to", to, "width", width, "err", err)
-				continue
-			}
-			return nil, fmt.Errorf("fetch logs [%d,%d]: %w", from, to, err)
-		}
-		logs = append(logs, chunk...)
-		if to == toBlock {
+		if err == nil {
 			return logs, nil
 		}
-		from = to + 1
+		if fromBlock == toBlock || !isRPCResponseTooLarge(err) && !isRPCRefusal(err) {
+			return nil, fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
+		}
+		if isRPCRefusal(err) {
+			*refused = toBlock - fromBlock
+			slog.Debug("eth_getLogs refused; halving the range", "from", fromBlock, "to", toBlock, "err", err)
+		}
 	}
+	mid := fromBlock + (toBlock-fromBlock)/2
+	left, err := s.fetchLogChunk(ctx, fromBlock, mid, refused)
+	if err != nil {
+		return nil, err
+	}
+	right, err := s.fetchLogChunk(ctx, mid+1, toBlock, refused)
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
 }
 
 // indexRange stores the canonical events of [fromBlock, toBlock] in place of
