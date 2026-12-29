@@ -125,7 +125,7 @@ func TestErrorsHideTheAPIKey(t *testing.T) {
 		"short path":                {call(echo + "/v2/SECRET"), "HTTP 403: Forbidden: [redacted]"},
 		"query, encoded or not":     {call(echo + "/rpc?key=" + key + "%2Fx"), "HTTP 403: Forbidden: [redacted]"},
 		"query by itself":           {call(echoQuery + "/rpc?key=SECRET%2Bx"), "Invalid query: [redacted]"},
-		"user name":                 {call(strings.Replace(closed.URL, "://", "://SECRET@", 1)), "connection refused"},
+		"user name, escaped or not": {call(strings.Replace(closed.URL, "://", "://SECRET%2Fx@", 1)), "connection refused"},
 		"path in a JSON-RPC error":  {call(refusal + "/v2/" + key), "error -32000: no app at [redacted]"},
 		"malformed redirect":        {call(redirect + "/v2/" + key), "Location"},
 		"unreachable node":          {call(closed.URL + "/v2/" + key), "connection refused"},
