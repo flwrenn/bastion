@@ -222,7 +222,7 @@ class IndexerFeed {
 		try {
 			const res = await fetch(`${indexerUrl()}/api/operations?limit=${PAGE_SIZE}`, { signal });
 			if (!res.ok) {
-				this.trackPollFailure();
+				this.trackPollFailure(seq);
 				return;
 			}
 			this.pollFailures = 0;
@@ -234,13 +234,14 @@ class IndexerFeed {
 			// Check the captured signal, not this.abort, to avoid races with
 			// rapid disconnect/connect replacing the controller.
 			if (!signal?.aborted) {
-				this.trackPollFailure();
+				this.trackPollFailure(seq);
 			}
 		}
 	}
 
-	private trackPollFailure() {
-		if (this.pollTimer === null) return; // The WebSocket is back. A late failure says nothing.
+	private trackPollFailure(seq: number) {
+		// A failure says nothing once the WebSocket is back or a later page has arrived.
+		if (this.pollTimer === null || seq < this.pageFloor) return;
 		this.pollFailures++;
 		if (this.pollFailures >= MAX_POLL_FAILURES) {
 			// Stop hammering a dead REST API, but keep the WS reconnect loop
@@ -287,11 +288,11 @@ class IndexerFeed {
 	 */
 	private applyLatest(page: UserOperation[], seq: number) {
 		const oldest = page.length < PAGE_SIZE ? undefined : page.at(-1);
-		const isNewer = (o: UserOperation) => (this.arrivedAt.get(o) ?? -1) >= seq;
+		const reached = (o: UserOperation) => !oldest || !isBelow(o, oldest);
 		this.operations = this.operations.filter((o) =>
-			oldest && isBelow(o, oldest) ? !this.resyncing : isNewer(o)
+			reached(o) ? (this.arrivedAt.get(o) ?? -1) >= seq : !this.resyncing
 		);
-		const newer = new Set(this.operations.filter(isNewer).map((o) => o.userOpHash));
+		const newer = new Set(this.operations.filter(reached).map((o) => o.userOpHash));
 		for (const op of page) {
 			if (!newer.has(op.userOpHash)) this.addOperation(op);
 		}
