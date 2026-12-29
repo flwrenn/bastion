@@ -4,6 +4,7 @@ export {
 	etherscanBlock,
 	etherscanAddress,
 	formatGasCost,
+	formatRevertReason,
 	truncateHex
 } from '$lib/explorer';
 
@@ -37,7 +38,7 @@ export interface UserOperation {
 	blockTimestamp: number;
 	logIndex: number;
 	accountDeployed?: boolean;
-	revertReason?: string;
+	revertReason?: `0x${string}`;
 }
 
 export type FeedStatus = 'disconnected' | 'connecting' | 'connected' | 'polling';

@@ -5,6 +5,7 @@
 		etherscanBlock,
 		etherscanAddress,
 		formatGasCost,
+		formatRevertReason,
 		truncateHex,
 		type UserOperation
 	} from '$lib/indexer.svelte';
@@ -25,45 +26,6 @@
 	/** True when the paymaster field indicates a sponsored (non-zero) paymaster. */
 	function isSponsored(paymaster: string): boolean {
 		return !!paymaster && paymaster !== '0x' && paymaster !== '0x' + '0'.repeat(40);
-	}
-
-	/**
-	 * Best-effort decode of revert reason bytes into a human-readable string.
-	 * Handles the standard Solidity Error(string) selector (0x08c379a0) plus
-	 * plain UTF-8 bytes. Falls back to raw hex when the decoded string would
-	 * contain control characters.
-	 */
-	function formatRevertReason(hex: string | undefined): string {
-		if (!hex || hex === '0x') return '';
-		const raw = hex.startsWith('0x') ? hex.slice(2) : hex;
-
-		// Solidity Error(string): 0x08c379a0 + abi.encode(string)
-		if (raw.startsWith('08c379a0') && raw.length >= 8 + 128) {
-			try {
-				// Skip selector (4 bytes) + offset word (32 bytes); next word = length
-				const lenHex = raw.slice(8 + 64, 8 + 128);
-				const strLen = parseInt(lenHex, 16);
-				const dataHex = raw.slice(8 + 128, 8 + 128 + strLen * 2);
-				const bytes = new Uint8Array(dataHex.match(/.{2}/g)?.map((b) => parseInt(b, 16)) ?? []);
-				const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-				// eslint-disable-next-line no-control-regex -- deliberate control-character detection for revert-reason sanitization
-				if (!/[\x00-\x08\x0e-\x1f]/.test(text)) return text;
-			} catch {
-				// fall through to raw hex
-			}
-		}
-
-		// Plain UTF-8 sniff
-		try {
-			const bytes = new Uint8Array(raw.match(/.{2}/g)?.map((b) => parseInt(b, 16)) ?? []);
-			const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-			// eslint-disable-next-line no-control-regex -- deliberate control-character detection for revert-reason sanitization
-			if (text.length > 0 && !/[\x00-\x08\x0e-\x1f]/.test(text)) return text;
-		} catch {
-			// fall through
-		}
-
-		return hex;
 	}
 
 	/** Marks a row that arrives while the feed is open. Rows of the first page do not play it. */
