@@ -13,11 +13,14 @@ import {
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {ERC721Holder} from "@openzeppelin/contracts/token/ERC721/utils/ERC721Holder.sol";
+import {ERC1155Holder} from "@openzeppelin/contracts/token/ERC1155/utils/ERC1155Holder.sol";
 
 /// @title SmartAccount
 /// @notice ERC-4337 compliant smart account with ECDSA owner validation and session keys.
 ///         Designed to be deployed as a proxy via SmartAccountFactory (CREATE2).
-contract SmartAccount is BaseAccount, Initializable {
+///         The holder contracts let it receive ERC-1155 and safely sent ERC-721 tokens.
+contract SmartAccount is BaseAccount, Initializable, ERC721Holder, ERC1155Holder {
     using ECDSA for bytes32;
     using MessageHashUtils for bytes32;
     using UserOperationLib for PackedUserOperation;
