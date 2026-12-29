@@ -22,7 +22,8 @@ import (
 //	I3  OnOperationsIndexed reports each canonical inclusion once, as clients
 //	    see it (block number and timestamp, not block hash), except that an
 //	    inclusion a reorg or cursor trim deleted is reported again when it
-//	    comes back;
+//	    comes back; and OnOperationsWithdrawn is called when, and only when,
+//	    a stored inclusion is gone, so that clients never keep it;
 //	I4  nothing below INDEXER_START_BLOCK is fetched or stored;
 //	I5  every stored timestamp is the timestamp of the canonical block.
 //
@@ -71,8 +72,9 @@ func newChainService(t *testing.T, url string, pool *pgxpool.Pool, cfg chainServ
 // broadcastLog records what OnOperationsIndexed reported, one line per
 // operation, in the stored-row format.
 type broadcastLog struct {
-	mu    sync.Mutex
-	lines []string
+	mu        sync.Mutex
+	lines     []string
+	withdrawn bool
 }
 
 func (b *broadcastLog) record(ops []db.UserOperation) {
@@ -83,6 +85,20 @@ func (b *broadcastLog) record(ops []db.UserOperation) {
 			uint64(op.BlockNumber), uint64(op.LogIndex), hashLabel(op.TxHash), hashLabel(op.UserOpHash), uint64(op.BlockTimestamp),
 		))
 	}
+}
+
+func (b *broadcastLog) withdraw() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.withdrawn = true
+}
+
+func (b *broadcastLog) takeWithdrawn() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := b.withdrawn
+	b.withdrawn = false
+	return out
 }
 
 func (b *broadcastLog) take() []string {

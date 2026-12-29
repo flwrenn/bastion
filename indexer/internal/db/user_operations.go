@@ -85,6 +85,15 @@ const upsertUserOperationRevertSQL = `
 		block_timestamp = EXCLUDED.block_timestamp
 `
 
+// Changes is what one commit did to the stored operations, as a client sees it.
+type Changes struct {
+	// Added holds the operations whose stored form is new.
+	Added []UserOperation
+	// Withdrawn is set when a form stored before is gone: a reorg or a cursor
+	// trim dropped the operation, or moved it, which also adds its new form.
+	Withdrawn bool
+}
+
 // ReplaceEventsFromBlock makes the stored events at and above fromBlock equal
 // the given events and sets the cursor to toBlock, in one transaction. The
 // events must lie in [fromBlock, toBlock]; rows above toBlock are deleted, so
@@ -96,10 +105,9 @@ const upsertUserOperationRevertSQL = `
 // stored below fromBlock therefore means a reorg deeper than the rescan moved
 // the operation, and every stored row of that operation is replaced.
 //
-// It returns the operations whose stored form is new: an operation stored
-// before with the same transaction, log index, block, timestamp, outcome,
-// revert reason, target, and calldata is left out, since a client would see
-// nothing change.
+// It returns what a client would see change. An operation stored before with the
+// same transaction, log index, block, timestamp, outcome, revert reason, target,
+// and calldata is not part of it.
 func ReplaceEventsFromBlock(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -109,23 +117,23 @@ func ReplaceEventsFromBlock(
 	operations []UserOperation,
 	deployments []AccountDeployment,
 	reverts []UserOperationRevert,
-) ([]UserOperation, error) {
+) (Changes, error) {
 	if stateKey == "" {
-		return nil, fmt.Errorf("state key is required")
+		return Changes{}, fmt.Errorf("state key is required")
 	}
 	if pool == nil {
-		return nil, fmt.Errorf("pool is required")
+		return Changes{}, fmt.Errorf("pool is required")
 	}
 	if fromBlock > toBlock && fromBlock-1 != toBlock {
-		return nil, fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
+		return Changes{}, fmt.Errorf("invalid block range: from %d > to %d", fromBlock, toBlock)
 	}
 
 	from, err := toInt64(fromBlock)
 	if err != nil {
-		return nil, fmt.Errorf("convert from block: %w", err)
+		return Changes{}, fmt.Errorf("convert from block: %w", err)
 	}
 	if _, err := toInt64(toBlock); err != nil {
-		return nil, fmt.Errorf("convert to block: %w", err)
+		return Changes{}, fmt.Errorf("convert to block: %w", err)
 	}
 
 	hashes := make([][]byte, 0, len(operations)+len(deployments)+len(reverts))
@@ -141,7 +149,7 @@ func ReplaceEventsFromBlock(
 
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("begin tx: %w", err)
+		return Changes{}, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
 
@@ -152,7 +160,7 @@ func ReplaceEventsFromBlock(
 			success, actual_gas_cost::text, actual_gas_used::text, target, calldata
 	`, from, hashes)
 	if err != nil {
-		return nil, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
+		return Changes{}, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
 	}
 	var deleted []UserOperation
 	for rows.Next() {
@@ -162,13 +170,13 @@ func ReplaceEventsFromBlock(
 			&op.Success, &op.ActualGasCost, &op.ActualGasUsed, &op.Target, &op.Calldata,
 		); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("scan deleted user_operation: %w", err)
+			return Changes{}, fmt.Errorf("scan deleted user_operation: %w", err)
 		}
 		deleted = append(deleted, op)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
+		return Changes{}, fmt.Errorf("delete user_operations from block %d: %w", fromBlock, err)
 	}
 
 	if _, err := tx.Exec(ctx,
@@ -176,7 +184,7 @@ func ReplaceEventsFromBlock(
 		from,
 		hashes,
 	); err != nil {
-		return nil, fmt.Errorf("delete account_deployments from block %d: %w", fromBlock, err)
+		return Changes{}, fmt.Errorf("delete account_deployments from block %d: %w", fromBlock, err)
 	}
 
 	rows, err = tx.Query(ctx, `
@@ -185,20 +193,20 @@ func ReplaceEventsFromBlock(
 		RETURNING user_op_hash, revert_reason
 	`, from, hashes)
 	if err != nil {
-		return nil, fmt.Errorf("delete user_operation_reverts from block %d: %w", fromBlock, err)
+		return Changes{}, fmt.Errorf("delete user_operation_reverts from block %d: %w", fromBlock, err)
 	}
 	deletedReasons := make(map[string][]byte)
 	for rows.Next() {
 		var hash, reason []byte
 		if err := rows.Scan(&hash, &reason); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("scan deleted user_operation_revert: %w", err)
+			return Changes{}, fmt.Errorf("scan deleted user_operation_revert: %w", err)
 		}
 		deletedReasons[string(hash)] = reason
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("delete user_operation_reverts from block %d: %w", fromBlock, err)
+		return Changes{}, fmt.Errorf("delete user_operation_reverts from block %d: %w", fromBlock, err)
 	}
 
 	replaced := make(map[string]struct{}, len(deleted))
@@ -232,11 +240,11 @@ func ReplaceEventsFromBlock(
 		for i := range operations {
 			if _, err := results.Exec(); err != nil {
 				_ = results.Close()
-				return nil, fmt.Errorf("insert user_operation at index %d: %w", i, err)
+				return Changes{}, fmt.Errorf("insert user_operation at index %d: %w", i, err)
 			}
 		}
 		if err := results.Close(); err != nil {
-			return nil, fmt.Errorf("close user_operations batch: %w", err)
+			return Changes{}, fmt.Errorf("close user_operations batch: %w", err)
 		}
 	}
 
@@ -260,11 +268,11 @@ func ReplaceEventsFromBlock(
 		for i := range deployments {
 			if _, err := results.Exec(); err != nil {
 				_ = results.Close()
-				return nil, fmt.Errorf("insert account_deployment at index %d: %w", i, err)
+				return Changes{}, fmt.Errorf("insert account_deployment at index %d: %w", i, err)
 			}
 		}
 		if err := results.Close(); err != nil {
-			return nil, fmt.Errorf("close account_deployments batch: %w", err)
+			return Changes{}, fmt.Errorf("close account_deployments batch: %w", err)
 		}
 	}
 
@@ -288,34 +296,37 @@ func ReplaceEventsFromBlock(
 		for i := range reverts {
 			if _, err := results.Exec(); err != nil {
 				_ = results.Close()
-				return nil, fmt.Errorf("insert user_operation_revert at index %d: %w", i, err)
+				return Changes{}, fmt.Errorf("insert user_operation_revert at index %d: %w", i, err)
 			}
 		}
 		if err := results.Close(); err != nil {
-			return nil, fmt.Errorf("close user_operation_reverts batch: %w", err)
+			return Changes{}, fmt.Errorf("close user_operation_reverts batch: %w", err)
 		}
 	}
 
 	if err := setStateTx(ctx, tx, stateKey, strconv.FormatUint(toBlock, 10)); err != nil {
-		return nil, err
+		return Changes{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit tx: %w", err)
+		return Changes{}, fmt.Errorf("commit tx: %w", err)
 	}
 
 	reasons := make(map[string][]byte, len(reverts))
 	for i := range reverts {
 		reasons[string(reverts[i].UserOpHash)] = reverts[i].RevertReason
 	}
-	var added []UserOperation
+	var changes Changes
 	for i := range operations {
 		key := inclusionKey(operations[i], reasons[string(operations[i].UserOpHash)])
-		if _, ok := replaced[key]; !ok {
-			added = append(added, operations[i])
+		if _, ok := replaced[key]; ok {
+			delete(replaced, key)
+		} else {
+			changes.Added = append(changes.Added, operations[i])
 		}
 	}
-	return added, nil
+	changes.Withdrawn = len(replaced) > 0
+	return changes, nil
 }
 
 // LowestStoredBlockBelow returns the lowest block below beforeBlock that holds
