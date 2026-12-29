@@ -21,6 +21,9 @@ describe('revert reasons', () => {
 			args: [message]
 		});
 
+	/** `Error("a")` with the `a` replaced by a byte that no text has. */
+	const brokenString = errorString('a').replace(/61(0+)$/, 'ff$1') as Hex;
+
 	it.each<[string, Hex, string]>([
 		['the message of a require', errorString('length mismatch'), 'length mismatch'],
 		['plain text', stringToHex('balance=5'), 'balance=5'],
@@ -36,6 +39,7 @@ describe('revert reasons', () => {
 		],
 		['an error of a contract we do not know', '0x82b42900', '0x82b42900'],
 		['a message that holds control characters', errorString('a\u0007b'), errorString('a\u0007b')],
+		['a message that is not valid text', brokenString, brokenString],
 		['nothing', '0x', '']
 	])('shows %s', (_, data, text) => {
 		expect(formatRevertReason(data)).toBe(text);

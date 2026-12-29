@@ -23,6 +23,8 @@ class FakeSocket {
 let stored: UserOperation[];
 /** Holds back the next answers until they are released, to let a message overtake them. */
 let held: (() => void)[] | null;
+/** Makes the answers from then on fail. */
+let broken: boolean;
 let feed: typeof import('./indexer.svelte').feed;
 
 const op = (name: string, blockNumber: number, tx = 'a') =>
@@ -39,9 +41,10 @@ beforeEach(async () => {
 		const limit = Number(new URL(url).searchParams.get('limit'));
 		const body = { data: stored.slice(0, limit) };
 		if (url.includes('operations') && held) await new Promise<void>((done) => held?.push(done));
-		return { ok: true, json: async () => body };
+		return { ok: !broken, json: async () => body };
 	});
 	held = null;
+	broken = false;
 	stored = [op('B', 101), op('A', 100)];
 	({ feed } = await import('./indexer.svelte'));
 	feed.connect();
@@ -95,15 +98,52 @@ it('keeps an operation that arrives while a page is on its way', async () => {
 	expect(shown()).toEqual(['C@102a', 'B@101a', 'A@100a']);
 });
 
-it('ignores a page that a later one has overtaken', async () => {
+it('keeps the new place of an operation that moves while a page is on its way', async () => {
 	held = [];
+	receive({ type: 'resync' });
+	receive(op('A', 102, 'b'));
+	held.forEach((release) => release());
+	await settle();
+	expect(shown()).toEqual(['A@102b', 'B@101a']);
+});
+
+it('moves an operation that a full page shows higher up', async () => {
+	const newer = Array.from({ length: PAGE - 1 }, (_, i) => op(`N${i}`, 300 - i));
+	stored = [op('A', 301, 'b'), ...newer, op('B', 101)];
 	FakeSocket.last.onopen?.();
-	const late = held;
-	held = null;
+	await settle();
+	expect(shown().filter((row) => row.startsWith('A'))).toEqual(['A@301b']);
+});
+
+it.each([
+	['first', [0, 1]],
+	['last', [1, 0]]
+])('shows the later of two pages when the earlier one is answered %s', async (_, order) => {
+	feed.disconnect();
+	stored = [op('C', 102)];
+	held = [];
+	feed.connect();
 	stored = [op('A', 101, 'b')];
 	FakeSocket.last.onopen?.();
+	for (const i of order) {
+		held[i]();
+		await settle();
+	}
+	expect(shown()).toEqual(['A@101b']);
+});
+
+it('stays connected when polls from before the socket opened fail late', async () => {
+	FakeSocket.last.close();
 	await settle();
+	held = [];
+	await vi.advanceTimersByTimeAsync(15_000);
+	const late = held;
+	held = null;
+	FakeSocket.last.onopen?.();
+	await settle();
+	expect(late.length).toBeGreaterThanOrEqual(3);
+	broken = true;
 	late.forEach((release) => release());
 	await settle();
-	expect(shown()).toEqual(['A@101b']);
+	expect(feed.status).toBe('connected');
 });
