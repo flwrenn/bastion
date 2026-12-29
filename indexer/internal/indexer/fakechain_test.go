@@ -80,10 +80,22 @@ type fakeChain struct {
 	// duplicateLogs makes eth_getLogs return every log twice, like a faulty
 	// provider.
 	duplicateLogs bool
+	// nullLogs makes eth_getLogs answer null, like a node that is not ready.
+	nullLogs bool
+	// refuseWideLogs answers an eth_getLogs call that spans more than
+	// maxLogBlocks, as a provider with a range limit does.
+	refuseWideLogs http.HandlerFunc
+	maxLogBlocks   uint64
 
 	getLogsRanges [][2]uint64
 	blockFetches  int
 }
+
+// Answers that the fake chain gives over HTTP rather than as a JSON-RPC error.
+const (
+	errInjected = "injected failure"
+	errTooWide  = "block range too wide"
+)
 
 func newFakeChain(t *testing.T) *fakeChain {
 	t.Helper()
@@ -181,6 +193,14 @@ func (c *fakeChain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, rpcErr := c.answer(req.Method, req.Params)
+	switch rpcErr {
+	case errInjected:
+		http.Error(w, rpcErr, http.StatusInternalServerError)
+		return
+	case errTooWide:
+		c.refuseWideLogs(w, r)
+		return
+	}
 	if req.Method == "eth_getLogs" {
 		c.mu.Lock()
 		hook := c.afterGetLogs
@@ -214,7 +234,7 @@ func (c *fakeChain) answer(method string, params []json.RawMessage) (any, string
 	if method != "eth_blockNumber" {
 		c.calls++
 		if c.failCall != 0 && c.calls == c.failCall {
-			return nil, "injected failure"
+			return nil, errInjected
 		}
 	}
 
@@ -238,7 +258,13 @@ func (c *fakeChain) answer(method string, params []json.RawMessage) (any, string
 		if err != nil {
 			return nil, err.Error()
 		}
+		if c.refuseWideLogs != nil && to-from >= c.maxLogBlocks {
+			return nil, errTooWide
+		}
 		c.getLogsRanges = append(c.getLogsRanges, [2]uint64{from, to})
+		if c.nullLogs {
+			return nil, ""
+		}
 		logs := []map[string]any{}
 		for n := from; n <= to && n < uint64(len(c.blocks)); n++ {
 			logs = append(logs, c.blocks[n].logs()...)
