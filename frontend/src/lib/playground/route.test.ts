@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { KnownAttempt } from './attempts';
+import { describe as describeRun, type KnownAttempt } from './attempts';
 import { readMessage } from './message';
 import { openingStop, readsChange, readStop, routeOf, stateAt, STOPS } from './route';
 import { World, type Run } from './world';
@@ -99,6 +99,24 @@ describe('the route of an operation', () => {
 		expect((await send('smuggle')).changed).toEqual(['Honest layout']);
 		expect((await send('wrongContract')).changed).toEqual(['Right contract', 'Right function']);
 	});
+
+	it.each([
+		['addOne', [0], 'Another check caught it. ', 'target'],
+		['addOne', [0, 2], 'Another check caught it. ', 'function'],
+		['wrongContract', [0], '', 'target'],
+		['wrongFunction', [0, 2], '', 'function']
+	] as const)(
+		'blames the missing entry, not the bytes, when a revoked key sends “%s” without checks %j',
+		async (attempt, removed, prefix, missing) => {
+			const world = await World.create();
+			await world.revokeKey();
+			await withoutChecks(...removed)(world);
+			const { reason } = describeRun(await world.attempt(attempt));
+			expect(reason).toBe(
+				`${prefix}The account has nothing on record for this key, so the ${missing} does not match.`
+			);
+		}
+	);
 
 	it('claims no limits for a key the account has nothing on record for', async () => {
 		const { read } = await send('stranger', withoutChecks(0, 2, 6));
