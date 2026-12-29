@@ -156,7 +156,6 @@ contract SessionKeyFeesTest is Test {
 
     function test_aSponsoredCallRuns() public {
         uint256 before = _wealth();
-        vm.prank(thief, thief);
         entryPoint.handleOps(_bundle(thiefPriv, 100 gwei, _paidBy(sponsor)), payable(thief));
         assertEq(counter.getCount(address(account)), 1);
         assertEq(_wealth(), before);
@@ -164,7 +163,6 @@ contract SessionKeyFeesTest is Test {
 
     function test_aFreeCallRuns() public {
         uint256 before = _wealth();
-        vm.prank(thief, thief);
         entryPoint.handleOps(_bundle(thiefPriv, 0, ""), payable(thief));
         assertEq(counter.getCount(address(account)), 1);
         assertEq(_wealth(), before);
@@ -172,7 +170,6 @@ contract SessionKeyFeesTest is Test {
 
     function test_theOwnerMayStillPay() public {
         uint256 before = _wealth();
-        vm.prank(thief, thief);
         entryPoint.handleOps(_bundle(ownerPriv, 100 gwei, ""), payable(thief));
         assertEq(counter.getCount(address(account)), 1);
         assertLt(_wealth(), before);
