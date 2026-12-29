@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { env } from '$env/dynamic/public';
 export {
 	etherscanTx,
@@ -96,7 +97,8 @@ class IndexerFeed {
 		this.abort = new AbortController();
 		this.reconnectDelay = RECONNECT_DELAY;
 		this.status = 'connecting';
-		this.refresh();
+		// A page calls this in an effect, which would reconnect on every new row if it tracked them.
+		untrack(() => this.refresh());
 		this.openWS();
 		this.startStatsRefresh();
 	}
