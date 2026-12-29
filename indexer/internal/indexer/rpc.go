@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -41,7 +40,6 @@ type retryConfig struct {
 
 type rpcClient struct {
 	url              string
-	redactor         *strings.Replacer
 	maxResponseBytes int64
 	httpClient       *http.Client
 	retry            retryConfig
@@ -116,10 +114,9 @@ func (e *jsonRPCCallError) Error() string {
 
 // --- Client ---
 
-func newRPCClient(rpcURL string, maxResponseBytes int64, retry retryConfig) *rpcClient {
+func newRPCClient(url string, maxResponseBytes int64, retry retryConfig) *rpcClient {
 	return &rpcClient{
-		url:              rpcURL,
-		redactor:         newKeyRedactor(rpcURL),
+		url:              url,
 		maxResponseBytes: maxResponseBytes,
 		httpClient:       &http.Client{Timeout: 0},
 		retry:            retry,
@@ -142,13 +139,13 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("create rpc request %s: %w", method, withoutURL(err))
+		return fmt.Errorf("create rpc request %s: %w", method, err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("send rpc request %s: %w", method, withoutURL(err))
+		return fmt.Errorf("send rpc request %s: %w", method, err)
 	}
 	defer httpResp.Body.Close()
 
@@ -165,7 +162,7 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 			method:     method,
 			statusCode: httpResp.StatusCode,
 			retryAfter: parseRetryAfter(httpResp.Header.Get("Retry-After")),
-			body:       truncateErrorBody([]byte(c.redactor.Replace(string(body)))),
+			body:       truncateErrorBody([]byte(hideKey(string(body), c.url))), // Cut after, or half a key could stay.
 		}
 	}
 
@@ -178,7 +175,7 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 		return &jsonRPCCallError{
 			method:  method,
 			code:    rpcResp.Error.Code,
-			message: c.redactor.Replace(rpcResp.Error.Message),
+			message: rpcResp.Error.Message,
 		}
 	}
 
@@ -193,36 +190,6 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 	return nil
 }
 
-// minAPIKeyLength is below any provider's key and above the words of a URL, such
-// as "ethereum" or "sepolia".
-const minAPIKeyLength = 16
-
-// newKeyRedactor hides the parts of the URL that can be an API key. A provider's
-// error can repeat the path it was called at.
-func newKeyRedactor(rpcURL string) *strings.Replacer {
-	var pairs []string
-	if parsed, err := url.Parse(rpcURL); err == nil {
-		for _, part := range strings.FieldsFunc(parsed.RequestURI(), func(r rune) bool {
-			return strings.ContainsRune("/?&=", r)
-		}) {
-			if len(part) >= minAPIKeyLength {
-				pairs = append(pairs, part, "[redacted]")
-			}
-		}
-	}
-	return strings.NewReplacer(pairs...)
-}
-
-// withoutURL drops the URL that net/http and net/url put in their errors.
-// Providers carry the API key in it, and these errors are logged.
-func withoutURL(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
-	}
-	return err
-}
-
 // callWithRetry wraps call with exponential backoff and rate limit awareness.
 // Each attempt gets its own per-request timeout. The parent ctx is used only
 // for cancellation (e.g. shutdown).
@@ -231,7 +198,7 @@ func (c *rpcClient) callWithRetry(ctx context.Context, method string, params any
 
 	for attempt := range c.retry.MaxAttempts {
 		reqCtx, cancel := context.WithTimeout(ctx, c.retry.RequestTimeout)
-		err := c.call(reqCtx, method, params, out)
+		err := hideKeyIn(c.call(reqCtx, method, params, out), c.url)
 		cancel()
 
 		if err == nil {

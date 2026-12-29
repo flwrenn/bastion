@@ -77,36 +77,68 @@ func TestRPCCallTruncatesHTTPErrorBody(t *testing.T) {
 	}
 }
 
-// Providers put the API key in the URL, and these errors go to the log. The key
-// can come from net/http or from a server that repeats the path it was asked for.
-func TestRPCErrorsOmitTheAPIKey(t *testing.T) {
+// Providers put the API key in the URL, and the indexer logs these errors. A key
+// can come back from net/http, from the WebSocket library, or from a server that
+// repeats the path it was asked for.
+func TestErrorsHideTheAPIKey(t *testing.T) {
 	t.Parallel()
 
-	const path = "/v2/an-api-key-0123456789"
-	forbidden := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "Forbidden: "+r.RequestURI, http.StatusForbidden)
-	}))
-	defer forbidden.Close()
-	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serve := func(answer http.HandlerFunc) string {
+		server := httptest.NewServer(answer)
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	echo := serve(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Forbidden: "+r.RequestURI+" "+r.URL.Path+" "+r.URL.Query().Get("key"), http.StatusForbidden)
+	})
+	refusal := serve(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no app at %s"}}`, r.RequestURI)
-	}))
-	defer refused.Close()
-	unreachable := httptest.NewServer(http.NotFoundHandler())
-	unreachable.Close()
+	})
+	redirect := serve(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://bad host"+r.RequestURI)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	namesNetwork := serve(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "ethereum-sepolia is not enabled", http.StatusForbidden)
+	})
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
 
-	for _, tc := range []struct{ url, want string }{
-		{forbidden.URL, "HTTP 403: Forbidden: /v2/[redacted]"},
-		{refused.URL, "error -32000: no app at /v2/[redacted]"},
-		{unreachable.URL, "connection refused"},
-		{"http://bad host", "invalid character"},
-	} {
-		client := newRPCClient(tc.url+path, 1024, retryConfig{MaxAttempts: 1, RequestTimeout: time.Second})
+	call := func(endpoint string) error {
+		client := newRPCClient(endpoint, 1024, retryConfig{MaxAttempts: 1, RequestTimeout: time.Second})
 		_, err := client.latestBlockNumber(context.Background())
-		if err == nil {
-			t.Fatalf("%s: expected an error", tc.url)
+		return err
+	}
+	configure := func(endpoint string) error {
+		_, err := New(Config{RPCURL: endpoint}, nil)
+		return err
+	}
+	const key = "SECRET-0123456789-abcdef"
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"path in an HTTP error":     {call(echo + "/v2/" + key), "HTTP 403: Forbidden: [redacted]"},
+		"short path":                {call(echo + "/v2/SECRET"), "HTTP 403: Forbidden: [redacted]"},
+		"query, encoded or not":     {call(echo + "/rpc?key=" + key + "%2Fx"), "HTTP 403: Forbidden: [redacted]"},
+		"path in a JSON-RPC error":  {call(refusal + "/v2/" + key), "error -32000: no app at [redacted]"},
+		"malformed redirect":        {call(redirect + "/v2/" + key), "Location"},
+		"unreachable node":          {call(closed.URL + "/v2/" + key), "connection refused"},
+		"name of a network":         {call(namesNetwork + "/ethereum-sepolia/" + key), "ethereum-sepolia is not enabled"},
+		"invalid RPC address":       {configure("http://bad host/v2/" + key), "RPCURL"},
+		"invalid WebSocket address": {func() error { _, err := normalizeEndpoint("wss://bad host/v2/"+key, "wss"); return err }(), "URL"},
+		"unreachable WebSocket": {func() error {
+			endpoint := "ws" + strings.TrimPrefix(closed.URL, "http") + "/v2/" + key
+			_, err := newWebSocketHeadSubscription(context.Background(), endpoint)
+			return hideKeyIn(err, endpoint)
+		}(), "connection refused"},
+	} {
+		if tc.err == nil {
+			t.Errorf("%s: expected an error", name)
+			continue
 		}
-		if strings.Contains(err.Error(), "an-api-key") || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("error = %q, want it to say %q and hide the key", err, tc.want)
+		if text := tc.err.Error(); strings.Contains(text, "SECRET") || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: error = %q, want it to say %q and hide the key", name, text, tc.want)
 		}
 	}
 }
