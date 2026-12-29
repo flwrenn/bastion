@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Providers put the API key in the endpoint's path or query. The functions here
-// keep it out of errors, which end up in the log.
+// Providers put the API key in the endpoint's path, query, or user name. The
+// functions here keep it out of errors, which end up in the log.
 
 // normalizeEndpoint checks that value is a URL with one of the given schemes.
 // Its errors never repeat the value.
@@ -32,14 +32,14 @@ func normalizeEndpoint(value string, schemes ...string) (string, error) {
 // the names they put next to it, such as "ethereum-sepolia".
 const minKeyLength = 20
 
-// hideKey removes the endpoint's path and query from text, as they are written
-// and unescaped, along with any part of them that can be a key by itself.
+// hideKey removes the endpoint's path, query, and user from text, as they are
+// written and unescaped, along with any part of them that can be a key by itself.
 func hideKey(text, endpoint string) string {
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
 		return text // normalizeEndpoint lets no such endpoint through.
 	}
-	forms := []string{parsed.RequestURI(), parsed.EscapedPath(), parsed.Path}
+	forms := []string{parsed.RequestURI(), parsed.EscapedPath(), parsed.Path, parsed.RawQuery, parsed.User.Username()}
 	for _, values := range parsed.Query() {
 		forms = append(forms, values...)
 	}

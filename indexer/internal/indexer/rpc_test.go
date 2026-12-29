@@ -91,6 +91,9 @@ func TestErrorsHideTheAPIKey(t *testing.T) {
 	echo := serve(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden: "+r.RequestURI+" "+r.URL.Path+" "+r.URL.Query().Get("key"), http.StatusForbidden)
 	})
+	echoQuery := serve(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Invalid query: "+r.URL.RawQuery, http.StatusBadRequest)
+	})
 	refusal := serve(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no app at %s"}}`, r.RequestURI)
 	})
@@ -121,6 +124,8 @@ func TestErrorsHideTheAPIKey(t *testing.T) {
 		"path in an HTTP error":     {call(echo + "/v2/" + key), "HTTP 403: Forbidden: [redacted]"},
 		"short path":                {call(echo + "/v2/SECRET"), "HTTP 403: Forbidden: [redacted]"},
 		"query, encoded or not":     {call(echo + "/rpc?key=" + key + "%2Fx"), "HTTP 403: Forbidden: [redacted]"},
+		"query by itself":           {call(echoQuery + "/rpc?key=SECRET%2Bx"), "Invalid query: [redacted]"},
+		"user name":                 {call(strings.Replace(closed.URL, "://", "://SECRET@", 1)), "connection refused"},
 		"path in a JSON-RPC error":  {call(refusal + "/v2/" + key), "error -32000: no app at [redacted]"},
 		"malformed redirect":        {call(redirect + "/v2/" + key), "Location"},
 		"unreachable node":          {call(closed.URL + "/v2/" + key), "connection refused"},

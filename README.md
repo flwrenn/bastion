@@ -212,7 +212,7 @@ Optional indexer env vars:
 - `INDEXER_REQUEST_TIMEOUT` — per-RPC request timeout (default `15s`). With `WS_RPC_URL` set, it is also the time between pings on the new-head subscription and the time allowed for each reply; a peer that stops answering is dropped and reconnected
 - `INDEXER_RPC_CONCURRENCY` — max concurrent RPC calls for tx/block enrichment (default `8`)
 - `INDEXER_RPC_RESPONSE_MAX_BYTES` — max RPC response size before adaptive range splitting (default `8388608`)
-- `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`). Every failure is retried except an answer that would not change: an HTTP `4xx` other than `429`, a JSON-RPC error other than a rate limit, or a response over the size limit. Those end the pass, unless a narrower `eth_getLogs` span can help (see `INDEXER_BATCH_SIZE`). The next poll picks up from the saved cursor
+- `INDEXER_RPC_MAX_RETRIES` — total attempts per RPC call including the initial request (default `5`, max `20`). Network errors, responses that are not valid JSON, HTTP `429` and `5xx`, and rate-limit error codes are retried. Any other failure ends the pass, unless a narrower `eth_getLogs` span can help (see `INDEXER_BATCH_SIZE`). The next poll picks up from the saved cursor
 - `INDEXER_RPC_RETRY_BASE_DELAY` — initial backoff delay between retries (default `500ms`)
 - `INDEXER_RPC_RETRY_MAX_DELAY` — maximum backoff delay cap (default `30s`)
 - `INDEXER_ENABLE_TX_ENRICHMENT` — toggle tx input decoding for `target`/`calldata` enrichment (default `true`). A UserOp whose transaction input does not decode is still indexed, without `target`/`calldata`. So is one whose `execute` call sends ETH, because the row has no field for the amount.
