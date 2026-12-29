@@ -29,8 +29,7 @@ const op = (name: string, blockNumber: number, tx = 'a') =>
 	({ userOpHash: name, blockNumber, logIndex: 0, txHash: tx }) as UserOperation;
 const shown = () => feed.operations.map((o) => `${o.userOpHash}@${o.blockNumber}${o.txHash}`);
 const settle = () => vi.advanceTimersByTimeAsync(0);
-const receive = (message: object) =>
-	FakeSocket.last.onmessage?.({ data: JSON.stringify(message) });
+const receive = (message: object) => FakeSocket.last.onmessage?.({ data: JSON.stringify(message) });
 
 beforeEach(async () => {
 	vi.useFakeTimers();
