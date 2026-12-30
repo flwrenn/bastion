@@ -162,7 +162,7 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 			method:     method,
 			statusCode: httpResp.StatusCode,
 			retryAfter: parseRetryAfter(httpResp.Header.Get("Retry-After")),
-			body:       truncateErrorBody(body),
+			body:       truncateErrorBody([]byte(hideKey(string(body), c.url))), // Cut after, or half a key could stay.
 		}
 	}
 
@@ -198,7 +198,7 @@ func (c *rpcClient) callWithRetry(ctx context.Context, method string, params any
 
 	for attempt := range c.retry.MaxAttempts {
 		reqCtx, cancel := context.WithTimeout(ctx, c.retry.RequestTimeout)
-		err := c.call(reqCtx, method, params, out)
+		err := hideKeyIn(c.call(reqCtx, method, params, out), c.url)
 		cancel()
 
 		if err == nil {
@@ -320,6 +320,17 @@ func isRPCResponseTooLarge(err error) bool {
 	return errors.Is(err, errRPCResponseTooLarge)
 }
 
+// isRPCRefusal reports whether the provider answered and declined the call,
+// as opposed to failing or not answering.
+func isRPCRefusal(err error) bool {
+	var httpErr *httpStatusError
+	if errors.As(err, &httpErr) {
+		return httpErr.statusCode < 500 && httpErr.statusCode != http.StatusTooManyRequests
+	}
+	var jsonErr *jsonRPCCallError
+	return errors.As(err, &jsonErr)
+}
+
 // --- Convenience wrappers (all use callWithRetry) ---
 
 func (c *rpcClient) latestBlockNumber(ctx context.Context) (uint64, error) {
@@ -355,6 +366,9 @@ func (c *rpcClient) getLogs(ctx context.Context, address string, topic0s []strin
 	var logs []rpcLog
 	if err := c.callWithRetry(ctx, "eth_getLogs", []any{filter}, &logs); err != nil {
 		return nil, err
+	}
+	if logs == nil {
+		return nil, fmt.Errorf("rpc eth_getLogs: null result for blocks [%d,%d]", fromBlock, toBlock)
 	}
 
 	return logs, nil

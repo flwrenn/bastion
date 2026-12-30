@@ -42,7 +42,7 @@ func TestReplaceEventsFromBlockReplacesEverythingFromBlockIntegration(t *testing
 	freshFailed := rangeOp("op-fresh-failed", "tx-fresh-failed", 102, 1)
 
 	// Moving the cursor back to 102 must take the row at 103 with it.
-	added, err := ReplaceEventsFromBlock(
+	changes, err := ReplaceEventsFromBlock(
 		ctx, pool, rangeCursorKey, 100, 102,
 		[]UserOperation{fresh, freshFailed},
 		[]AccountDeployment{rangeDeployment(fresh)},
@@ -68,7 +68,7 @@ func TestReplaceEventsFromBlockReplacesEverythingFromBlockIntegration(t *testing
 		},
 	})
 	assertCursor(t, pool, 102)
-	assertOperations(t, "added", added, "op-fresh", "op-fresh-failed")
+	assertOperations(t, "added", changes.Added, "op-fresh", "op-fresh-failed")
 }
 
 // A rescan that finds the same operations reports none of them as added.
@@ -84,13 +84,13 @@ func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T)
 
 	// The same transaction mined one block later is a new inclusion.
 	movedLater := rangeOp("op-moved", "tx-moved", 102, 0)
-	added, err := ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{kept, movedLater}, nil, nil)
+	changes, err := ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{kept, movedLater}, nil, nil)
 	if err != nil {
 		t.Fatalf("replace range: %v", err)
 	}
-	assertOperations(t, "added", added, "op-moved")
-	if len(added) == 1 && added[0].BlockNumber != 102 {
-		t.Errorf("added op-moved at block %d, want 102", added[0].BlockNumber)
+	assertOperations(t, "added", changes.Added, "op-moved")
+	if len(changes.Added) == 1 && changes.Added[0].BlockNumber != 102 {
+		t.Errorf("added op-moved at block %d, want 102", changes.Added[0].BlockNumber)
 	}
 
 	// A fork can re-execute the same transaction at the same height and
@@ -98,22 +98,22 @@ func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T)
 	reexecuted := kept
 	reexecuted.Success = false
 	reexecuted.ActualGasCost = "30000"
-	added, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, movedLater}, nil, nil)
+	changes, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, movedLater}, nil, nil)
 	if err != nil {
 		t.Fatalf("replace range again: %v", err)
 	}
-	assertOperations(t, "added after re-execution", added, "op-kept")
+	assertOperations(t, "added after re-execution", changes.Added, "op-kept")
 
 	// A re-executed failure can also revert with a different reason, which
 	// clients display.
 	for _, reason := range []string{"balance=5", "balance=7"} {
 		failed := rangeRevert(reexecuted)
 		failed.RevertReason = []byte(reason)
-		added, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, movedLater}, nil, []UserOperationRevert{failed})
+		changes, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, movedLater}, nil, []UserOperationRevert{failed})
 		if err != nil {
 			t.Fatalf("replace range with revert reason %q: %v", reason, err)
 		}
-		assertOperations(t, "added after reverting with "+reason, added, "op-kept")
+		assertOperations(t, "added after reverting with "+reason, changes.Added, "op-kept")
 	}
 
 	// A rescan with transaction enrichment turned on fills in the target and
@@ -124,11 +124,28 @@ func TestReplaceEventsFromBlockReportsOnlyNewInclusionsIntegration(t *testing.T)
 	enriched.Calldata = []byte{0xa9, 0x05, 0x9c, 0xbb}
 	failed := rangeRevert(reexecuted)
 	failed.RevertReason = []byte("balance=7")
-	added, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, enriched}, nil, []UserOperationRevert{failed})
+	changes, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, enriched}, nil, []UserOperationRevert{failed})
 	if err != nil {
 		t.Fatalf("replace range with enrichment: %v", err)
 	}
-	assertOperations(t, "added after enrichment", added, "op-moved")
+	assertOperations(t, "added after enrichment", changes.Added, "op-moved")
+
+	// So does the flag for the deployment of the account.
+	changes, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, enriched}, []AccountDeployment{rangeDeployment(enriched)}, []UserOperationRevert{failed})
+	if err != nil {
+		t.Fatalf("replace range with a deployment: %v", err)
+	}
+	assertOperations(t, "added after a deployment", changes.Added, "op-moved")
+	if !changes.Withdrawn {
+		t.Error("the row without the deployment flag was not reported as withdrawn")
+	}
+	changes, err = ReplaceEventsFromBlock(ctx, pool, rangeCursorKey, 100, 102, []UserOperation{reexecuted, enriched}, []AccountDeployment{rangeDeployment(enriched)}, []UserOperationRevert{failed})
+	if err != nil {
+		t.Fatalf("replace range with nothing new: %v", err)
+	}
+	if len(changes.Added) != 0 || changes.Withdrawn {
+		t.Errorf("a rescan that changed nothing reported %+v", changes)
+	}
 }
 
 // A reorg usually re-includes the same UserOperation in a different
@@ -153,7 +170,7 @@ func TestReplaceEventsFromBlockReincludedOperationIntegration(t *testing.T) {
 			}
 
 			reincluded := rangeOp("op-reincluded", "tx-reorged", 101, 3)
-			added, err := ReplaceEventsFromBlock(
+			changes, err := ReplaceEventsFromBlock(
 				ctx, pool, rangeCursorKey, 100, 101,
 				[]UserOperation{reincluded},
 				[]AccountDeployment{rangeDeployment(reincluded)},
@@ -172,7 +189,7 @@ func TestReplaceEventsFromBlockReincludedOperationIntegration(t *testing.T) {
 				"user_operation_reverts": {"block=101 log=2003 tx=tx-reorged op=op-reincluded"},
 			})
 			assertCursor(t, pool, 101)
-			assertOperations(t, "added", added, "op-reincluded")
+			assertOperations(t, "added", changes.Added, "op-reincluded")
 		})
 	}
 }

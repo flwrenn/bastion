@@ -102,6 +102,24 @@ contract SessionKeyCallDataTest is Test {
         assertTrue(_accepted(callData), "canonical in-scope callData rejected");
     }
 
+    /// @notice One step past each limit, where an off-by-one in a check would let a call in.
+    function test_refusesOneStepPastEachLimit() public {
+        assertTrue(_accepted(_message(0, 4)), "the allowed call");
+        assertFalse(_accepted(_message(1, 4)), "one wei");
+        assertFalse(_accepted(_message(0, 3)), "a three-byte call");
+        assertFalse(_accepted(_message(0, 33)), "a length one byte past the end");
+    }
+
+    /// @dev The allowed call with its value and length overwritten.
+    function _message(uint256 value, uint256 dataLength) internal view returns (bytes memory) {
+        return abi.encodePacked(
+            SmartAccount.execute.selector,
+            abi.encode(allowedTarget, value, 0x60, dataLength),
+            ALLOWED_SELECTOR,
+            new bytes(28)
+        );
+    }
+
     /// @notice Arbitrary head words, including dirty address bits, odd offsets and lengths.
     function testFuzz_soundOnArbitraryHead(
         uint96 targetUpper,

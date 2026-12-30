@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {BaseAccount} from "@account-abstraction/contracts/core/BaseAccount.sol";
 import {IEntryPoint} from "@account-abstraction/contracts/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "@account-abstraction/contracts/interfaces/PackedUserOperation.sol";
+import {UserOperationLib} from "@account-abstraction/contracts/core/UserOperationLib.sol";
 import {
     SIG_VALIDATION_FAILED,
     SIG_VALIDATION_SUCCESS,
@@ -12,13 +13,17 @@ import {
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {ERC721Holder} from "@openzeppelin/contracts/token/ERC721/utils/ERC721Holder.sol";
+import {ERC1155Holder} from "@openzeppelin/contracts/token/ERC1155/utils/ERC1155Holder.sol";
 
 /// @title SmartAccount
 /// @notice ERC-4337 compliant smart account with ECDSA owner validation and session keys.
 ///         Designed to be deployed as a proxy via SmartAccountFactory (CREATE2).
-contract SmartAccount is BaseAccount, Initializable {
+///         The holder contracts let it receive ERC-1155 and safely sent ERC-721 tokens.
+contract SmartAccount is BaseAccount, Initializable, ERC721Holder, ERC1155Holder {
     using ECDSA for bytes32;
     using MessageHashUtils for bytes32;
+    using UserOperationLib for PackedUserOperation;
 
     // ───────────────────────────── Storage ─────────────────────────────
 
@@ -111,9 +116,10 @@ contract SmartAccount is BaseAccount, Initializable {
     ///         Flow:
     ///         1. Recover the signer from the signature (tryRecover — never reverts).
     ///         2. If signer == owner → return success (owner can do anything).
-    ///         3. If signer is a registered session key → parse userOp.callData to enforce
+    ///         3. If the account would pay the fees → return SIG_VALIDATION_FAILED.
+    ///         4. If signer is a registered session key → parse userOp.callData to enforce
     ///            target + selector restrictions, return packed validationData with time bounds.
-    ///         4. Otherwise → return SIG_VALIDATION_FAILED.
+    ///         5. Otherwise → return SIG_VALIDATION_FAILED.
     ///
     ///         Session key enforcement happens here (not in execute) because userOp.callData
     ///         is signed — it cannot be tampered with between validation and execution.
@@ -134,6 +140,13 @@ contract SmartAccount is BaseAccount, Initializable {
 
         if (recovered == owner) {
             return SIG_VALIDATION_SUCCESS;
+        }
+
+        // Whoever submits the bundle collects its fees, so a key that could make the account
+        // pay them could take its ETH. The EntryPoint charges the account when the paymaster
+        // is address(0), even if paymasterAndData is not empty.
+        if (userOp.unpackMaxFeePerGas() != 0 && bytes20(userOp.paymasterAndData) == bytes20(0)) {
+            return SIG_VALIDATION_FAILED;
         }
 
         return _validateSessionKey(recovered, userOp.callData);

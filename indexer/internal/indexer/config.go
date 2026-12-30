@@ -3,7 +3,6 @@ package indexer
 import (
 	"fmt"
 	"math"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -72,7 +71,7 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 
 	if value := strings.TrimSpace(os.Getenv("WS_RPC_URL")); value != "" {
-		normalizedWSURL, err := normalizeWebSocketURL(value)
+		normalizedWSURL, err := normalizeEndpoint(value, "ws", "wss")
 		if err != nil {
 			return Config{}, fmt.Errorf("parse WS_RPC_URL: %w", err)
 		}
@@ -230,19 +229,4 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 
 	return cfg, nil
-}
-
-func normalizeWebSocketURL(value string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(value))
-	if err != nil {
-		return "", err
-	}
-	if parsed.Scheme != "ws" && parsed.Scheme != "wss" {
-		return "", fmt.Errorf("scheme must be ws or wss")
-	}
-	if parsed.Host == "" {
-		return "", fmt.Errorf("host is required")
-	}
-
-	return parsed.String(), nil
 }

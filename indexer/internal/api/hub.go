@@ -22,8 +22,9 @@ const (
 	writeTimeout = 5 * time.Second
 )
 
-// resyncMessage tells a client it missed operations and should refetch the
-// latest page through REST.
+// resyncMessage tells a client that what it shows may be wrong: it missed
+// operations, or a reorg dropped or moved some. It should refetch the latest
+// page through REST and show that instead.
 var resyncMessage = []byte(`{"type":"resync"}`)
 
 // Hub manages WebSocket clients and broadcasts new operations to them.
@@ -105,7 +106,15 @@ func (h *Hub) Broadcast(ops []db.UserOperation) {
 	if len(messages) == 0 {
 		return
 	}
+	h.send(messages)
+}
 
+// Resync tells every connected client to refetch what it shows.
+func (h *Hub) Resync() {
+	h.send([][]byte{resyncMessage})
+}
+
+func (h *Hub) send(messages [][]byte) {
 	h.mu.Lock()
 	clients := make([]*wsClient, 0, len(h.clients))
 	for c := range h.clients {
