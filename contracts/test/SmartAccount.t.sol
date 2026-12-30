@@ -70,6 +70,13 @@ contract SmartAccountTest is Test {
         });
     }
 
+    /// @notice An operation nobody pays for. Only the owner may make the account pay fees,
+    ///         so an operation that anyone else signs has to be free to reach the other checks.
+    function _buildFreeUserOp(bytes memory callData) internal view returns (PackedUserOperation memory userOp) {
+        userOp = _buildUserOp(callData);
+        userOp.gasFees = 0;
+    }
+
     /// @notice Must be `external` so the struct is passed as calldata —
     ///         getUserOpHash requires calldata, and memory→calldata conversion
     ///         only happens at an external call boundary.
@@ -130,7 +137,7 @@ contract SmartAccountTest is Test {
     function test_validateUserOp_wrongSigner() public {
         (, uint256 wrongKey) = makeAddrAndKey("wrong");
 
-        PackedUserOperation memory userOp = _buildUserOp("");
+        PackedUserOperation memory userOp = _buildFreeUserOp("");
         userOp.signature = _signUserOp(userOp, wrongKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -200,6 +207,17 @@ contract SmartAccountTest is Test {
         vm.prank(owner);
         account.executeBatch(targets, values, calldatas);
         assertEq(counter.getCount(address(account)), 2);
+    }
+
+    function test_executeBatch_revertsFromStranger() public {
+        address[] memory targets = new address[](1);
+        targets[0] = stranger;
+        uint256[] memory values = new uint256[](1);
+        values[0] = 1 ether;
+
+        vm.prank(stranger);
+        vm.expectRevert(SmartAccount.OnlyOwnerOrEntryPoint.selector);
+        account.executeBatch(targets, values, new bytes[](1));
     }
 
     function test_executeBatch_revertsOnLengthMismatch() public {
@@ -404,7 +422,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -433,7 +451,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (wrongTarget, 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -456,7 +474,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.setNumber, (42))));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -478,7 +496,7 @@ contract SmartAccountTest is Test {
         calldatas[0] = abi.encodeCall(Counter.increment, ());
 
         bytes memory callData = abi.encodeCall(SmartAccount.executeBatch, (targets, values, calldatas));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -498,7 +516,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -531,7 +549,7 @@ contract SmartAccountTest is Test {
             bytes28(0) // [200:228] padding
         );
 
-        PackedUserOperation memory userOp = _buildUserOp(malicious);
+        PackedUserOperation memory userOp = _buildFreeUserOp(malicious);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -548,7 +566,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 1 ether, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -571,7 +589,7 @@ contract SmartAccountTest is Test {
             bytes memory callData =
                 abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
             callData[i] = 0x01;
-            PackedUserOperation memory userOp = _buildUserOp(callData);
+            PackedUserOperation memory userOp = _buildFreeUserOp(callData);
             userOp.signature = _signUserOp(userOp, sessionPrivKey);
             bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -601,7 +619,7 @@ contract SmartAccountTest is Test {
             bytes28(0) // [136:164] padding
         );
 
-        PackedUserOperation memory userOp = _buildUserOp(malicious);
+        PackedUserOperation memory userOp = _buildFreeUserOp(malicious);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -627,7 +645,7 @@ contract SmartAccountTest is Test {
             // nothing beyond 100 — triggers OOB without the length fix
         );
 
-        PackedUserOperation memory userOp = _buildUserOp(truncated);
+        PackedUserOperation memory userOp = _buildFreeUserOp(truncated);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -654,7 +672,7 @@ contract SmartAccountTest is Test {
             bytes28(0) // [136:164] padding
         );
 
-        PackedUserOperation memory userOp = _buildUserOp(malicious);
+        PackedUserOperation memory userOp = _buildFreeUserOp(malicious);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -676,7 +694,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
 
         PackedUserOperation[] memory ops = new PackedUserOperation[](1);
@@ -700,7 +718,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
 
         PackedUserOperation[] memory ops = new PackedUserOperation[](1);
@@ -732,7 +750,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
 
         PackedUserOperation[] memory ops = new PackedUserOperation[](1);
@@ -765,7 +783,7 @@ contract SmartAccountTest is Test {
         // keyA can increment
         bytes memory callDataA =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory opA = _buildUserOp(callDataA);
+        PackedUserOperation memory opA = _buildFreeUserOp(callDataA);
         opA.signature = _signUserOp(opA, privA);
 
         PackedUserOperation[] memory ops = new PackedUserOperation[](1);
@@ -776,7 +794,7 @@ contract SmartAccountTest is Test {
         // keyB can setNumber
         bytes memory callDataB =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.setNumber, (42))));
-        PackedUserOperation memory opB = _buildUserOp(callDataB);
+        PackedUserOperation memory opB = _buildFreeUserOp(callDataB);
         opB.signature = _signUserOp(opB, privB);
 
         ops[0] = opB;
@@ -786,7 +804,7 @@ contract SmartAccountTest is Test {
         // keyA cannot setNumber (wrong selector for keyA)
         bytes memory callDataBad =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.setNumber, (99))));
-        PackedUserOperation memory opBad = _buildUserOp(callDataBad);
+        PackedUserOperation memory opBad = _buildFreeUserOp(callDataBad);
         opBad.signature = _signUserOp(opBad, privA);
         bytes32 opBadHash = this.getUserOpHash(opBad);
 
@@ -819,7 +837,7 @@ contract SmartAccountTest is Test {
             (makeAddr("evil"), address(counter), Counter.increment.selector, uint48(100), uint48(9999))
         );
         bytes memory callData = abi.encodeCall(SmartAccount.execute, (address(account), 0, innerData));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -919,7 +937,7 @@ contract SmartAccountTest is Test {
 
         bytes memory innerData = abi.encodeCall(SmartAccount.transferOwnership, (attacker));
         bytes memory callData = abi.encodeCall(SmartAccount.execute, (address(account), 0, innerData));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -992,7 +1010,7 @@ contract SmartAccountTest is Test {
         // The old owner is neither the current owner nor a registered session key.
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, ownerKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 
@@ -1024,7 +1042,7 @@ contract SmartAccountTest is Test {
         bytes memory callData = abi.encodeCall(
             SmartAccount.execute, (address(token), 0, abi.encodeCall(token.transfer, (attacker, balance)))
         );
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, plantedPrivKey);
         PackedUserOperation[] memory ops = new PackedUserOperation[](1);
         ops[0] = userOp;
@@ -1072,7 +1090,7 @@ contract SmartAccountTest is Test {
 
         bytes memory callData =
             abi.encodeCall(SmartAccount.execute, (address(counter), 0, abi.encodeCall(Counter.increment, ())));
-        PackedUserOperation memory userOp = _buildUserOp(callData);
+        PackedUserOperation memory userOp = _buildFreeUserOp(callData);
         userOp.signature = _signUserOp(userOp, sessionPrivKey);
         bytes32 userOpHash = this.getUserOpHash(userOp);
 

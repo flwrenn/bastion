@@ -1,9 +1,11 @@
+import { untrack } from 'svelte';
 import { env } from '$env/dynamic/public';
 export {
 	etherscanTx,
 	etherscanBlock,
 	etherscanAddress,
 	formatGasCost,
+	formatRevertReason,
 	truncateHex
 } from '$lib/explorer';
 
@@ -16,6 +18,8 @@ const POLL_INTERVAL = 5_000;
 const RECONNECT_DELAY = 3_000;
 const MAX_RECONNECT_DELAY = 30_000;
 const MAX_OPERATIONS = 200;
+/** Operations asked for at once. A shorter answer means the indexer has nothing older. */
+const PAGE_SIZE = 50;
 const MAX_POLL_FAILURES = 3;
 const STATS_REFRESH_INTERVAL = 30_000;
 
@@ -35,7 +39,7 @@ export interface UserOperation {
 	blockTimestamp: number;
 	logIndex: number;
 	accountDeployed?: boolean;
-	revertReason?: string;
+	revertReason?: `0x${string}`;
 }
 
 export type FeedStatus = 'disconnected' | 'connecting' | 'connected' | 'polling';
@@ -60,7 +64,8 @@ export interface IndexerStats {
  *   $effect(() => { feed.connect(); return () => feed.disconnect(); });
  */
 class IndexerFeed {
-	operations = $state<UserOperation[]>([]);
+	/** Newest first. Replaced as a whole, never changed in place. */
+	operations = $state.raw<UserOperation[]>([]);
 	stats = $state<IndexerStats | null>(null);
 	status = $state<FeedStatus>('disconnected');
 	/** Counts the pages of operations received, so a view can tell a recovery from a retry. */
@@ -70,34 +75,41 @@ class IndexerFeed {
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	private statsTimer: ReturnType<typeof setInterval> | null = null;
-	private seenHashes = new Set<string>();
 	private abort: AbortController | null = null;
 	private pollFailures = 0;
+	/** Number of the latest time that polling took over from the WebSocket. */
+	private outage = 0;
 	private statsFailures = 0;
 	private reconnectDelay = RECONNECT_DELAY;
 	/**
-	 * Rows shown when the latest resync arrived; null when no resync is
-	 * pending. A hole may sit after any of them, so the next fresh REST page
-	 * replaces them.
+	 * The server said the rows shown may be wrong. A hole may sit after any of
+	 * them, so the next fresh REST page replaces them all.
 	 */
-	private resyncBaseline: Set<string> | null = null;
+	private resyncing = false;
 	/** Number of the latest REST page request. */
 	private pageSeq = 0;
+	/** For a row that came over the WebSocket, `pageSeq` at the time. */
+	private arrivedAt = new WeakMap<UserOperation, number>();
 	/**
 	 * Pages from requests numbered below this are dropped: they began before a
-	 * disconnect, the latest resync, or the page that repaired it.
+	 * disconnect, the latest resync, or the latest page shown.
 	 */
 	private pageFloor = 0;
 
-	/** Open the WebSocket connection and load initial data from REST. */
+	/**
+	 * Open the WebSocket connection and load initial data from REST. A page calls
+	 * this in an effect, which must not run again when what it reads here changes.
+	 */
 	connect() {
-		this.disconnect(); // Idempotent — tear down any previous session first.
-		this.abort = new AbortController();
-		this.reconnectDelay = RECONNECT_DELAY;
-		this.status = 'connecting';
-		this.refresh();
-		this.openWS();
-		this.startStatsRefresh();
+		untrack(() => {
+			this.disconnect(); // Idempotent — tear down any previous session first.
+			this.abort = new AbortController();
+			this.reconnectDelay = RECONNECT_DELAY;
+			this.status = 'connecting';
+			this.refresh();
+			this.openWS();
+			this.startStatsRefresh();
+		});
 	}
 
 	/** Tear down all connections and timers. */
@@ -130,7 +142,7 @@ class IndexerFeed {
 				this.startStatsRefresh(); // Restart stats if stopped during outage.
 				// A pending resync keeps the backoff until a fresh page lands, so a
 				// REST outage does not turn into a reconnect loop.
-				if (this.resyncBaseline === null) this.reconnectDelay = RECONNECT_DELAY;
+				if (!this.resyncing) this.reconnectDelay = RECONNECT_DELAY;
 				this.refresh(); // Catch up on operations sent before this socket was registered.
 			};
 
@@ -144,12 +156,14 @@ class IndexerFeed {
 				if (typeof parsed !== 'object' || parsed === null) return;
 				const msg = parsed as Partial<UserOperation> & { type?: string };
 				if (msg.type === 'resync') {
-					// The server dropped operations it could not deliver in time.
-					this.resyncBaseline = new Set(this.operations.map((o) => o.userOpHash));
+					// The server could not deliver in time, or a reorg dropped or moved rows.
+					this.resyncing = true;
 					this.pageFloor = this.pageSeq + 1;
 					this.refresh();
 				} else if (typeof msg.userOpHash === 'string') {
-					this.addOperation(msg as UserOperation);
+					const op = msg as UserOperation;
+					this.arrivedAt.set(op, this.pageSeq);
+					this.addOperation(op);
 				}
 			};
 
@@ -192,6 +206,7 @@ class IndexerFeed {
 	private startPolling() {
 		if (this.pollTimer !== null) return;
 		this.pollFailures = 0;
+		this.outage++;
 		this.status = 'polling';
 		this.poll();
 		this.pollTimer = setInterval(() => this.poll(), POLL_INTERVAL);
@@ -206,12 +221,12 @@ class IndexerFeed {
 
 	private async poll() {
 		const signal = this.abort?.signal;
+		const outage = this.outage;
 		const seq = ++this.pageSeq;
 		try {
-			const apiUrl = indexerUrl() + '/api/operations';
-			const res = await fetch(`${apiUrl}?limit=20`, { signal });
+			const res = await fetch(`${indexerUrl()}/api/operations?limit=${PAGE_SIZE}`, { signal });
 			if (!res.ok) {
-				this.trackPollFailure();
+				this.trackPollFailure(seq, outage);
 				return;
 			}
 			this.pollFailures = 0;
@@ -223,12 +238,15 @@ class IndexerFeed {
 			// Check the captured signal, not this.abort, to avoid races with
 			// rapid disconnect/connect replacing the controller.
 			if (!signal?.aborted) {
-				this.trackPollFailure();
+				this.trackPollFailure(seq, outage);
 			}
 		}
 	}
 
-	private trackPollFailure() {
+	private trackPollFailure(seq: number, outage: number) {
+		// A failure says nothing once a later page has arrived, or once the WebSocket
+		// is back, even if it closed again since.
+		if (seq < this.pageFloor || this.pollTimer === null || outage !== this.outage) return;
 		this.pollFailures++;
 		if (this.pollFailures >= MAX_POLL_FAILURES) {
 			// Stop hammering a dead REST API, but keep the WS reconnect loop
@@ -242,7 +260,7 @@ class IndexerFeed {
 	private async fetchLatest(): Promise<UserOperation[] | null> {
 		const signal = this.abort?.signal;
 		try {
-			const res = await fetch(`${indexerUrl()}/api/operations?limit=50`, { signal });
+			const res = await fetch(`${indexerUrl()}/api/operations?limit=${PAGE_SIZE}`, { signal });
 			if (!res.ok) return null;
 			const body: { data: UserOperation[] } = await res.json();
 			return body.data;
@@ -262,41 +280,32 @@ class IndexerFeed {
 		const page = await this.fetchLatest();
 		if (seq < this.pageFloor) return;
 		if (page === null) {
-			if (this.resyncBaseline !== null && ws !== null && ws === this.ws) ws.close();
+			if (this.resyncing && ws !== null && ws === this.ws) ws.close();
 			return;
 		}
 		this.applyLatest(page, seq);
 	}
 
 	/**
-	 * Merge a page of the newest operations. While a resync is pending, the
-	 * rows shown before the latest resync are replaced by the page, keeping
-	 * live rows that arrived after it and are newer than the page's oldest.
+	 * Show a page of the newest operations. It decides every row it reaches down to,
+	 * because a reorg can drop or move operations with no message to say so. Only rows
+	 * that came over the WebSocket after it was asked for are newer than it, and stay.
 	 */
 	private applyLatest(page: UserOperation[], seq: number) {
-		const baseline = this.resyncBaseline;
-		if (baseline !== null) {
-			// Only rows newer than the page's oldest are provably contiguous with it.
-			const oldest = page.at(-1);
-			const arrived = this.operations.filter(
-				(o) =>
-					!baseline.has(o.userOpHash) &&
-					(oldest === undefined ||
-						o.blockNumber > oldest.blockNumber ||
-						(o.blockNumber === oldest.blockNumber && o.logIndex > oldest.logIndex))
-			);
-			this.operations = [];
-			this.seenHashes = new Set();
-			for (const op of arrived) {
-				this.addOperation(op);
-			}
-			this.resyncBaseline = null;
-			this.pageFloor = seq;
+		const oldest = page.length < PAGE_SIZE ? undefined : page.at(-1);
+		const reached = (o: UserOperation) => !oldest || !isBelow(o, oldest);
+		this.operations = this.operations.filter((o) =>
+			reached(o) ? (this.arrivedAt.get(o) ?? -1) >= seq : !this.resyncing
+		);
+		const newer = new Set(this.operations.filter(reached).map((o) => o.userOpHash));
+		for (const op of page) {
+			if (!newer.has(op.userOpHash)) this.addOperation(op);
+		}
+		if (this.resyncing) {
+			this.resyncing = false;
 			this.reconnectDelay = RECONNECT_DELAY;
 		}
-		for (const op of page) {
-			this.addOperation(op);
-		}
+		this.pageFloor = seq;
 		this.pages += 1;
 	}
 
@@ -345,27 +354,23 @@ class IndexerFeed {
 	// --- shared ---
 
 	/**
-	 * Insert newest-first by chain position. REST pages and live messages
-	 * interleave (initial load, resync, polling), so arrival order is not
-	 * chain order.
+	 * Insert newest-first by chain position, in place of any row for the same
+	 * operation. REST pages and live messages interleave (initial load, resync,
+	 * polling), so arrival order is not chain order.
 	 */
 	private addOperation(op: UserOperation) {
-		if (this.seenHashes.has(op.userOpHash)) return;
-		this.seenHashes.add(op.userOpHash);
-		const at = this.operations.findIndex(
-			(o) =>
-				o.blockNumber < op.blockNumber ||
-				(o.blockNumber === op.blockNumber && o.logIndex < op.logIndex)
-		);
-		const next = [...this.operations];
+		const next = this.operations.filter((o) => o.userOpHash !== op.userOpHash);
+		const at = next.findIndex((o) => isBelow(o, op));
 		next.splice(at === -1 ? next.length : at, 0, op);
 		this.operations = next.slice(0, MAX_OPERATIONS);
-		// Trim the dedup set to avoid unbounded growth.
-		if (this.seenHashes.size > MAX_OPERATIONS * 2) {
-			const keep = this.operations.map((o) => o.userOpHash);
-			this.seenHashes = new Set(keep);
-		}
 	}
+}
+
+/** Whether the chain ran `a` before `b`, which puts it lower in the table. */
+function isBelow(a: UserOperation, b: UserOperation): boolean {
+	return (
+		a.blockNumber < b.blockNumber || (a.blockNumber === b.blockNumber && a.logIndex < b.logIndex)
+	);
 }
 
 export const feed = new IndexerFeed();

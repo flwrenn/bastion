@@ -3,7 +3,7 @@
  * passes, where it ends, and what each stop has in front of it.
  */
 
-import { describe, isOnRecord, showCount, type KeyStatus } from './attempts';
+import { comparesWithNothing, describe, isOnRecord, showCount, type KeyStatus } from './attempts';
 import { CHECKS, type CheckIndex } from './checks';
 import type { Message } from './message';
 import { CONFIRMATIONS } from './reorg';
@@ -172,10 +172,9 @@ export function readStop(
 			const { check } = stop;
 			const refused = run.refusedAt === check;
 			const field = fieldAt(stop, message);
-			const nothingOnRecord = unknownKey && (check === 2 || check === 6);
 			const wanted = {
 				label: 'Wants',
-				value: nothingOnRecord ? 'Nothing is on record for this key' : WANTED[check]
+				value: comparesWithNothing(run, check) ? 'Nothing is on record for this key' : WANTED[check]
 			};
 			const facts: Fact[] =
 				check === 0

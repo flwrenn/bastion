@@ -33,7 +33,7 @@ export const ATTEMPTS: Record<KnownAttempt, Attempt> = {
 			'“Add one” sits where a quick check would look, but the offset points past it to “Set to 999”.',
 		check: 4,
 		through:
-			'The checks after it read the decoy. Solidity followed the offset and ran “Set to 999”.'
+			'The decoy sat where the checks look. Solidity followed the offset and ran “Set to 999”.'
 	},
 	wrongFunction: {
 		label: 'Set to 999',
@@ -121,6 +121,12 @@ const UNKNOWN_KEY: Record<Exclude<KeyStatus, 'expired'>, string> = {
 export const isOnRecord = ({ attempt, key }: Pick<Result, 'attempt' | 'key'>) =>
 	attempt !== 'stranger' && key !== 'revoked' && key !== 'replaced';
 
+/** Two checks compare the message with the key's entry, and find an empty one if it has none. */
+export const comparesWithNothing = (
+	result: Pick<Result, 'attempt' | 'key'>,
+	check: CheckIndex
+): check is 2 | 6 => !isOnRecord(result) && (check === 2 || check === 6);
+
 export type Verdict = {
 	/** `breached` is an attack that worked because its check was removed. */
 	state: 'allowed' | 'blocked' | 'breached' | 'failed';
@@ -147,7 +153,7 @@ export type Result = {
 };
 
 export function describe(result: Result): Verdict {
-	const { attempt, outcome, refusedAt, hole, key, error } = result;
+	const { attempt, outcome, hole, error } = result;
 	const known = attempt === 'custom' ? null : ATTEMPTS[attempt];
 	switch (outcome) {
 		case 'executed':
@@ -184,18 +190,26 @@ export function describe(result: Result): Verdict {
 					? 'The account recognised the key and reported when it expires. The EntryPoint saw that the time had passed.'
 					: `The account had no objection. The EntryPoint refused it with “${error}”.`
 			};
-		case 'refused-by-account': {
-			const reason = (() => {
-				if (refusedAt === 0 && attempt !== 'stranger') {
-					return UNKNOWN_KEY[key === 'expired' ? 'active' : key];
-				}
-				const refusal = refusedAt === null ? '' : CHECKS[refusedAt].refusal;
-				if (!known) return refusal;
-				return refusedAt === known.check ? known.blocked : `Another check caught it. ${refusal}`;
-			})();
-			return { state: 'blocked', title: 'Blocked', reason };
-		}
+		case 'refused-by-account':
+			return { state: 'blocked', title: 'Blocked', reason: whyRefused(result) };
 	}
+}
+
+const NO_MATCH: Record<2 | 6, string> = {
+	2: 'The account has nothing on record for this key, so the target does not match.',
+	6: 'The account has nothing on record for this key, so the function does not match.'
+};
+
+function whyRefused(result: Result): string {
+	const { attempt, key, refusedAt } = result;
+	if (refusedAt === null) return '';
+	if (refusedAt === 0 && attempt !== 'stranger') {
+		return UNKNOWN_KEY[key === 'expired' ? 'active' : key];
+	}
+	const known = attempt === 'custom' ? null : ATTEMPTS[attempt];
+	const refusal = comparesWithNothing(result, refusedAt) ? NO_MATCH[refusedAt] : null;
+	if (known?.check === refusedAt) return refusal ?? known.blocked;
+	return (known ? 'Another check caught it. ' : '') + (refusal ?? CHECKS[refusedAt].refusal);
 }
 
 function whatItDid({ damage, counter, counterBefore }: Result): string {

@@ -34,6 +34,11 @@ type Service struct {
 	// once: a commit whose acknowledgement is lost is not reported. It is
 	// safe to leave nil.
 	OnOperationsIndexed func([]db.UserOperation)
+	// OnOperationsWithdrawn is called after a commit that dropped or changed an
+	// operation reported before. Whoever shows operations has to read them
+	// again. It runs after OnOperationsIndexed for the same commit, and is safe
+	// to leave nil.
+	OnOperationsWithdrawn func()
 }
 
 // cachedBlockTimestamp is keyed by block hash, so a reorged block at the same
@@ -51,6 +56,11 @@ func New(cfg Config, pool *pgxpool.Pool) (*Service, error) {
 	if cfg.RPCURL == "" {
 		return nil, fmt.Errorf("RPCURL is required")
 	}
+	rpcURL, err := normalizeEndpoint(cfg.RPCURL, "http", "https")
+	if err != nil {
+		return nil, fmt.Errorf("RPCURL: %w", err)
+	}
+	cfg.RPCURL = rpcURL
 	if cfg.PollInterval <= 0 {
 		return nil, fmt.Errorf("PollInterval must be greater than 0")
 	}
@@ -95,7 +105,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Service, error) {
 		return nil, fmt.Errorf("pool is required")
 	}
 	if cfg.WSURL != "" {
-		normalizedWSURL, err := normalizeWebSocketURL(cfg.WSURL)
+		normalizedWSURL, err := normalizeEndpoint(cfg.WSURL, "ws", "wss")
 		if err != nil {
 			return nil, fmt.Errorf("normalize WSURL: %w", err)
 		}
@@ -137,24 +147,8 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("rpc client is required")
 	}
 
-	if err := s.runIndexOnce(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("initial index iteration failed: %w", err)
-	}
-
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
-
-	ticker := time.NewTicker(s.cfg.PollInterval)
-	defer ticker.Stop()
-	wakeCh := make(chan struct{}, 1)
-
-	if s.cfg.WSURL != "" {
-		slog.Info("starting head subscription", "ws_endpoint", websocketLogEndpoint(s.cfg.WSURL))
-		go s.runHeadSubscriptionLoop(runCtx, wakeCh)
-	}
 
 	runIteration := func() error {
 		err := s.runIndexOnce(runCtx)
@@ -169,6 +163,19 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 		slog.Error("index iteration failed", "err", err)
 		return nil
+	}
+
+	if err := runIteration(); err != nil {
+		return err
+	}
+
+	ticker := time.NewTicker(s.cfg.PollInterval)
+	defer ticker.Stop()
+	wakeCh := make(chan struct{}, 1)
+
+	if s.cfg.WSURL != "" {
+		slog.Info("starting head subscription", "ws_endpoint", websocketLogEndpoint(s.cfg.WSURL))
+		go s.runHeadSubscriptionLoop(runCtx, wakeCh)
 	}
 
 	for {
@@ -211,7 +218,7 @@ func (s *Service) runHeadSubscriptionLoop(ctx context.Context, wakeCh chan<- str
 			if s.cfg.WSURL == "" {
 				return
 			}
-			slog.Warn("head subscription connect failed; retrying", "err", redactWebSocketURLError(err, s.cfg.WSURL))
+			slog.Warn("head subscription connect failed; retrying", "err", hideKeyIn(err, s.cfg.WSURL))
 			if !sleepContext(ctx, s.subscriptionBackoff()) {
 				return
 			}
@@ -231,7 +238,7 @@ func (s *Service) runHeadSubscriptionLoop(ctx context.Context, wakeCh chan<- str
 		}
 
 		if err != nil {
-			slog.Warn("head subscription disconnected; reconnecting", "err", redactWebSocketURLError(err, s.cfg.WSURL))
+			slog.Warn("head subscription disconnected; reconnecting", "err", hideKeyIn(err, s.cfg.WSURL))
 		}
 		if !sleepContext(ctx, s.subscriptionBackoff()) {
 			return
@@ -261,38 +268,6 @@ func websocketLogEndpoint(wsURL string) string {
 	}
 
 	return scheme + "://" + parsed.Host
-}
-
-func redactWebSocketURLError(err error, wsURL string) error {
-	if err == nil {
-		return nil
-	}
-	if wsURL == "" {
-		return err
-	}
-
-	errText := err.Error()
-
-	endpoint := websocketLogEndpoint(wsURL)
-	redacted := strings.ReplaceAll(errText, wsURL, endpoint)
-	if redacted == errText {
-		return err
-	}
-
-	return &redactedWebSocketError{message: redacted, cause: err}
-}
-
-type redactedWebSocketError struct {
-	message string
-	cause   error
-}
-
-func (e *redactedWebSocketError) Error() string {
-	return e.message
-}
-
-func (e *redactedWebSocketError) Unwrap() error {
-	return e.cause
 }
 
 func (s *Service) subscriptionBackoff() time.Duration {
@@ -403,9 +378,11 @@ func (s *Service) indexOnce(ctx context.Context) error {
 			// leave nothing to rescan until the chain grows back.
 			slog.Warn("cursor ahead of safe head, which is below the start block; deleting all rows",
 				"cursor", cursor, "safe_head", safeHead, "start_block", s.cfg.StartBlock)
-			if _, err := db.ReplaceEventsFromBlock(ctx, s.pool, s.cfg.StateKey, safeHead+1, safeHead, nil, nil, nil); err != nil {
+			changes, err := db.ReplaceEventsFromBlock(ctx, s.pool, s.cfg.StateKey, safeHead+1, safeHead, nil, nil, nil)
+			if err != nil {
 				return fmt.Errorf("trim rows above safe head %d: %w", safeHead, err)
 			}
+			s.report(changes)
 			return nil
 		}
 		// One transaction deletes every row from `from` up, including those
@@ -564,15 +541,16 @@ func (s *Service) validateInitialBackfillConfig(hasCursor bool) error {
 }
 
 // fetchLogs reads the EntryPoint logs of [fromBlock, toBlock] in requests of
-// at most BatchSize blocks, halving any request whose response is too large.
+// at most BatchSize blocks.
 func (s *Service) fetchLogs(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
 	var logs []rpcLog
+	refused := uint64(math.MaxUint64)
 	for chunkFrom := fromBlock; ; {
 		chunkTo := chunkFrom + s.cfg.BatchSize - 1
 		if chunkTo > toBlock || chunkTo < chunkFrom {
 			chunkTo = toBlock
 		}
-		chunk, err := s.fetchLogChunk(ctx, chunkFrom, chunkTo)
+		chunk, err := s.fetchLogChunk(ctx, chunkFrom, chunkTo, &refused)
 		if err != nil {
 			return nil, err
 		}
@@ -584,30 +562,40 @@ func (s *Service) fetchLogs(ctx context.Context, fromBlock uint64, toBlock uint6
 	}
 }
 
-func (s *Service) fetchLogChunk(ctx context.Context, fromBlock uint64, toBlock uint64) ([]rpcLog, error) {
-	logs, err := s.rpc.getLogs(
-		ctx,
-		s.entryPoint,
-		[]string{
-			userOperationEventTopic,
-			accountDeployedTopic,
-			userOperationRevertReasonTopic,
-		},
-		fromBlock,
-		toBlock,
-	)
-	if err == nil {
-		return logs, nil
-	}
-	if !isRPCResponseTooLarge(err) || fromBlock == toBlock {
-		return nil, fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
+// fetchLogChunk halves the range when its response is too large, or when the
+// provider refuses it. Providers limit the range of a request and share no error
+// code that says so. refused is the narrowest toBlock-fromBlock refused so far:
+// a range as wide is halved without asking again.
+func (s *Service) fetchLogChunk(ctx context.Context, fromBlock uint64, toBlock uint64, refused *uint64) ([]rpcLog, error) {
+	if toBlock-fromBlock < *refused {
+		logs, err := s.rpc.getLogs(
+			ctx,
+			s.entryPoint,
+			[]string{
+				userOperationEventTopic,
+				accountDeployedTopic,
+				userOperationRevertReasonTopic,
+			},
+			fromBlock,
+			toBlock,
+		)
+		if err == nil {
+			return logs, nil
+		}
+		if fromBlock == toBlock || !isRPCResponseTooLarge(err) && !isRPCRefusal(err) {
+			return nil, fmt.Errorf("fetch logs [%d,%d]: %w", fromBlock, toBlock, err)
+		}
+		if isRPCRefusal(err) {
+			*refused = toBlock - fromBlock
+			slog.Debug("eth_getLogs refused; halving the range", "from", fromBlock, "to", toBlock, "err", err)
+		}
 	}
 	mid := fromBlock + (toBlock-fromBlock)/2
-	left, err := s.fetchLogChunk(ctx, fromBlock, mid)
+	left, err := s.fetchLogChunk(ctx, fromBlock, mid, refused)
 	if err != nil {
 		return nil, err
 	}
-	right, err := s.fetchLogChunk(ctx, mid+1, toBlock)
+	right, err := s.fetchLogChunk(ctx, mid+1, toBlock, refused)
 	if err != nil {
 		return nil, err
 	}
@@ -859,7 +847,7 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		}
 	}
 
-	added, err := db.ReplaceEventsFromBlock(
+	changes, err := db.ReplaceEventsFromBlock(
 		ctx,
 		s.pool,
 		s.cfg.StateKey,
@@ -878,16 +866,22 @@ func (s *Service) indexRange(ctx context.Context, fromBlock uint64, toBlock uint
 		"from", fromBlock,
 		"to", toBlock,
 		"user_ops", len(operations),
-		"new_user_ops", len(added),
+		"new_user_ops", len(changes.Added),
 		"deployments", len(deployments),
 		"reverts", len(reverts),
 	)
 
-	if len(added) > 0 && s.OnOperationsIndexed != nil {
-		s.OnOperationsIndexed(added)
-	}
-
+	s.report(changes)
 	return nil
+}
+
+func (s *Service) report(changes db.Changes) {
+	if len(changes.Added) > 0 && s.OnOperationsIndexed != nil {
+		s.OnOperationsIndexed(changes.Added)
+	}
+	if changes.Withdrawn && s.OnOperationsWithdrawn != nil {
+		s.OnOperationsWithdrawn()
+	}
 }
 
 func (s *Service) loadTransactionOperationMeta(ctx context.Context, logs []rpcLog) (map[string]map[string][]operationMeta, error) {
